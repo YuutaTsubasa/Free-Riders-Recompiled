@@ -715,6 +715,8 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
     // Preload in the menu; actual geometry is drawn in the Avatar's pass.
     graphics().presentation().prepare_player_model();
     save_screenshot();
+    // The stereo HUD layer takes no more draws (race_stereo.cpp, end).
+    graphics().set_hud_layer(false);
     trace_flat_frames();
     // Submitting the frame and waiting for it: what the CPU spends beyond
     // recording, which is where a GPU-bound frame shows up.

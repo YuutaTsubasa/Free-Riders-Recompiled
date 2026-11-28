@@ -129,6 +129,7 @@ struct Frame {
 };
 Frame frame;
 uint32_t stereo_frames = 0;
+bool hud_begun = false;  // this frame's HUD layer was begun (begin_hud)
 
 // The racer the camera follows: the local player's, the first entrant of the
 // race's list (avatar_state.h: 8228B310 marks the first local_count entrants
@@ -352,7 +353,11 @@ void end(PPCContext& ctx, uint8_t* base) {
     set_entry(0, frame.width);
     select_view(ctx, base);
     std::memcpy(base + frame.entry, frame.entry_bytes.data(), layout_entry_size);
-    active_guest_graphics->set_hud_layer(false);
+    // What the main loop draws after the task manager until the present (the
+    // Kinect player figure, one draw a frame) is drawn once too: it goes on
+    // into the HUD layer when there is one (the present hook stops that).
+    active_guest_graphics->set_hud_layer(frame.passes == stereo::eye_count && hud_begun);
+    hud_begun = false;
     frame.active = false;
 }
 
@@ -374,6 +379,7 @@ bool hud_kind(uint32_t task_kind) {
 
 void begin_hud() {
     if (!stereo_frame()) return;
+    hud_begun = true;
     // The left eye's half gets +shift, the right eye's -shift (stereo_view.h).
     active_guest_graphics->presentation().begin_hud_layer(
         stereo::hud_shift(frame.projection_x, separation(), hud_depth(), 0));
