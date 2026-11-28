@@ -133,6 +133,18 @@ public:
     [[nodiscard]] bool stereo_pending() const noexcept;
     // The kept left eye, read back as readback_color reads the framebuffer.
     [[nodiscard]] std::vector<uint8_t> readback_left_eye();
+    // The stereo frame's HUD layer: a render surface of the framebuffer's
+    // size (this key) that the HUD is drawn into once a frame, premultiplied
+    // (colour times coverage, coverage in alpha). begin_hud_layer clears it to
+    // transparent; the stereo present draws it over each eye's half, moved
+    // sideways by shift (clip-space x of a whole eye frame: the left eye's
+    // half by +shift, the right eye's by -shift).
+    static constexpr uint64_t hud_layer_key = 0xFFFFFFFF00000460ull;
+    void begin_hud_layer(float shift);
+    // The HUD layer as drawn so far, read back (empty without one), and the
+    // shift the present gives it.
+    [[nodiscard]] std::vector<uint8_t> readback_hud_layer();
+    [[nodiscard]] float hud_layer_shift() const noexcept;
     // Presents the framebuffer. When the frame only drew into the top-left
     // area (a title rendering at a back buffer smaller than the framebuffer),
     // that area is stretched to the window, as a console's scaler does; zero

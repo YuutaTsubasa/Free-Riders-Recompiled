@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 #include <utility>
 #include <unordered_map>
 #include <vector>
@@ -28,7 +29,25 @@
 namespace sfr { bool race_frame_drawn(); extern std::atomic<uint64_t> draw_call_host_ns, draw_call_count; }
 // SFR_TEST_TASK_TIMES: the phase key whose tasks run now (0 outside them), and
 // the UI timeline updates (824AE2A0, race_frame_clock_hooks.cpp) made in each.
-namespace sfr { std::atomic<uint32_t> task_phase_key{0}; std::atomic<uint64_t> ui_timeline_calls[16]{}; }
+namespace sfr { std::atomic<uint32_t> task_phase_key{0}, task_kind_now{0}; std::atomic<uint64_t> ui_timeline_calls[16]{}; }
+// SFR_TEST_TASK_TIMES: each key-8 task kind's draws by where they went
+// (guest_graphics_hooks.cpp, note_task_draw): all, onto the back buffer,
+// sampling a resolved texture, and through the viewport transform.
+namespace sfr::task_draws {
+std::mutex mutex;
+std::unordered_map<uint32_t, std::array<uint64_t, 4>> counts;
+}
+namespace sfr {
+void note_task_draw(bool back_buffer, bool samples_resolve, bool viewport_transform) {
+    if (task_phase_key.load(std::memory_order_relaxed) != 8) return;
+    std::lock_guard lock(task_draws::mutex);
+    auto& c = task_draws::counts[task_kind_now.load(std::memory_order_relaxed)];
+    ++c[0];
+    c[1] += back_buffer;
+    c[2] += samples_resolve;
+    c[3] += viewport_transform;
+}
+}
 
 namespace {
 constexpr uint32_t race_flag = 0x83E52F8C;
@@ -302,6 +321,18 @@ void report(uint32_t race_frames) {
                      race_frames, drawn, static_cast<unsigned long long>(table.frames), double(table.manager_ns) / 1e6 / n,
                      double(table.manager_calls) / n, double(total) / 1e6 / n, double(host) / 1e6 / n, double(draws) / n,
                      double(table.outside_draws) / n, text.c_str());
+        {
+            std::lock_guard lock(sfr::task_draws::mutex);
+            std::string kinds;
+            char item[96];
+            for (const auto& [kind, c] : sfr::task_draws::counts) {
+                std::snprintf(item, sizeof item, " %08x=%llu/fb%llu/res%llu/vt%llu", kind, (unsigned long long)c[0], (unsigned long long)c[1],
+                              (unsigned long long)c[2], (unsigned long long)c[3]);
+                kinds += item;
+            }
+            sfr::task_draws::counts.clear();
+            std::fprintf(stderr, "TASK_KEY8_DRAWS race_frame=%u%s\n", race_frames, kinds.c_str());
+        }
         std::fprintf(stderr, "TASK_UI_TIMELINES race_frame=%u drawn=%d outside=%llu key2=%llu key4=%llu key8=%llu\n", race_frames, drawn,
                      static_cast<unsigned long long>(sfr::ui_timeline_calls[0].exchange(0)),
                      static_cast<unsigned long long>(sfr::ui_timeline_calls[2].exchange(0)),
@@ -375,7 +406,10 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
         node = advance();
     }
     // One round of a phase over its tasks (phase +0 the function, +4 the list).
-    const auto run_tasks = [&](uint32_t key, uint32_t phase) {
+    // hud: in a stereo frame's full-frame passes, the HUD's tasks (race_stereo::hud_kind)
+    // are left out (-1, the left eye's) or drawn into the HUD layer (+1, the right eye's).
+    bool hud_layer_begun = false;
+    const auto run_tasks = [&](uint32_t key, uint32_t phase, int hud = 0) {
         const uint32_t function = memory.load<uint32_t>(phase);
         const uint32_t end = memory.load<uint32_t>(memory.load<uint32_t>(phase + 4));
         for (uint32_t element = memory.load<uint32_t>(end); element != end; element = memory.load<uint32_t>(element)) {
@@ -385,6 +419,8 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
             if (mask && (memory.load<uint32_t>(task + 8) & mask)) continue;
             if (skip_drawing && function == draw_method && skipped_when_undrawn(memory.load<uint32_t>(task))) continue;
             const uint32_t task_kind = memory.load<uint32_t>(task);
+            const bool hud_task = hud != 0 && sfr::race_stereo::hud_kind(task_kind);
+            if (hud_task && hud < 0) continue;
             const bool areas_only = skip_drawing && function == draw_method && stage_areas_only() &&
                                     !kept_when_undrawn(task_kind) && memory.load<uint32_t>(task_kind + 12) == stage_draw;
             ctx.r3.u64 = task;
@@ -395,8 +431,17 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
             const uint64_t host_start = timing ? sfr::draw_call_host_ns.load(std::memory_order_relaxed) : 0;
             const uint64_t draws_start = timing ? sfr::draw_call_count.load(std::memory_order_relaxed) : 0;
             sfr::task_phase_key.store(key, std::memory_order_relaxed);
+            sfr::task_kind_now.store(task_kind, std::memory_order_relaxed);
+            if (hud_task && !hud_layer_begun) {
+                // The layer starts at the first HUD task: the framebuffer's
+                // depth and stencil are then what the HUD sees on screen.
+                sfr::race_stereo::begin_hud();
+                hud_layer_begun = true;
+            }
+            if (hud_task) sfr::race_stereo::hud_task(true);
             if (areas_only) find_stage_areas(ctx, base, task);
             else sfr::call_indirect(ctx, base, function);
+            if (hud_task) sfr::race_stereo::hud_task(false);
             sfr::task_phase_key.store(0, std::memory_order_relaxed);
             if (watch_task) watch::after_task(base, task, task_kind);
             if (timing) {
@@ -472,7 +517,7 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
                             memory.store<uint32_t>(manager + 204, 8);
                             for (uint32_t full_round = 0;; ++full_round) {
                                 before_round(8, full_round);
-                                run_tasks(8, full_frame_phase);
+                                run_tasks(8, full_frame_phase, -1);
                                 if (!after_round(8, full_round)) break;
                             }
                             memory.store<uint32_t>(manager + 204, key);
@@ -481,7 +526,7 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
                         sfr::race_stereo::keep_left_eye();
                     }
                 } else {
-                    run_tasks(key, phase);
+                    run_tasks(key, phase, views_drawn && key == 8 && sfr::race_stereo::stereo_frame() ? 1 : 0);
                 }
                 if (!after_round(key, round)) break;
             }

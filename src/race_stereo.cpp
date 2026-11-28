@@ -41,8 +41,12 @@
 //     8222B6F8(layout, 0, force) sets the viewport and the projection, the
 //     camera table's vt+8 gives the renderer the camera's view and
 //     projection, and 82214698 the lights;
-//   - its HUD is moved sideways by hud_shift (SFR_TEST_STEREO_HUD_DEPTH),
-//     so that it stands at that distance instead of at infinity.
+//   - the HUD is drawn once, in the right eye's full-frame passes, into a
+//     layer of its own (hud_kind, NativePresentation::begin_hud_layer); the
+//     left eye's passes leave the HUD's tasks out, so its counters,
+//     readouts and animations step once a frame. The present lays the layer
+//     over both eyes, moved sideways (SFR_TEST_STEREO_HUD_DEPTH) so that it
+//     stands at that distance instead of at infinity.
 // The view count (+152), the current view (+164) and the current camera
 // ([cameras+28]) stay as they are: the race camera's controller and other
 // logic read the count. After the right eye's full-frame passes the camera
@@ -122,8 +126,6 @@ struct Frame {
     float aspect = 0, projection_x = 0;
     stereo::Vec3 eye, target, up, right;
     int passes = 1;
-    float hud_shift = 0;  // the current eye's (hud_shift)
-    uint32_t eye_index = 0;  // the eye being drawn (current_eye)
 };
 Frame frame;
 uint32_t stereo_frames = 0;
@@ -332,12 +334,7 @@ void pass(PPCContext& ctx, uint8_t* base, int index) {
     auto& memory = *active_memory;
     std::memcpy(base + frame.camera, frame.camera_bytes.data(), camera_size);
     stereo::Vec3 offset{};
-    frame.hud_shift = 0;
-    frame.eye_index = uint32_t(index);
-    if (frame.passes == stereo::eye_count) {
-        offset = stereo::eye_offset(frame.right, separation(), index);
-        frame.hud_shift = stereo::hud_shift(frame.projection_x, separation(), hud_depth(), index);
-    }
+    if (frame.passes == stereo::eye_count) offset = stereo::eye_offset(frame.right, separation(), index);
     set_entry(0, frame.width);
     store_vec(frame.camera + camera_eye, frame.eye + offset);
     store_vec(frame.camera + camera_target, frame.target + offset);
@@ -355,7 +352,7 @@ void end(PPCContext& ctx, uint8_t* base) {
     set_entry(0, frame.width);
     select_view(ctx, base);
     std::memcpy(base + frame.entry, frame.entry_bytes.data(), layout_entry_size);
-    frame.hud_shift = 0;
+    active_guest_graphics->set_hud_layer(false);
     frame.active = false;
 }
 
@@ -365,9 +362,26 @@ void keep_left_eye() {
     if (stereo_frame()) active_guest_graphics->presentation().keep_left_eye();
 }
 
-float hud_shift() { return frame.active ? frame.hud_shift : 0.0f; }
+// The full-frame passes' kinds that draw the HUD: in a race (World Grand
+// Prix, Dolphin Resort) every one of their draws goes onto the back buffer
+// and none samples a resolved picture (SFR_TEST_TASK_TIMES' TASK_KEY8_DRAWS):
+// 821A61F4 (about 110-130 draws a frame), 8219FB3C (14), 821A8844 (45 when
+// it shows) and 821A737C (1). The other two, 821A8998 and 821A8A38 (the
+// post chain and the composite), sample the resolved frame and stay per eye.
+bool hud_kind(uint32_t task_kind) {
+    return task_kind == 0x821A61F4u || task_kind == 0x8219FB3Cu || task_kind == 0x821A8844u || task_kind == 0x821A737Cu;
+}
 
-uint32_t current_eye() { return stereo_frame() ? frame.eye_index : 0u; }
+void begin_hud() {
+    if (!stereo_frame()) return;
+    // The left eye's half gets +shift, the right eye's -shift (stereo_view.h).
+    active_guest_graphics->presentation().begin_hud_layer(
+        stereo::hud_shift(frame.projection_x, separation(), hud_depth(), 0));
+}
+
+void hud_task(bool running) {
+    if (stereo_frame()) active_guest_graphics->set_hud_layer(running);
+}
 
 namespace {
 std::atomic<bool> ui_held{false};

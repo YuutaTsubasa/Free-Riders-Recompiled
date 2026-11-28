@@ -86,7 +86,34 @@ void write_framebuffer(const char* path) {
     // by side (NativePresentation::keep_left_eye): written the same way, each
     // pair of pixels averaged as the present's linear filter halves them.
     if(presentation.stereo_pending() && pixels.size()>=size) {
-        const auto left=presentation.readback_left_eye();
+        auto left=presentation.readback_left_eye();
+        // The HUD layer (premultiplied) over each eye's frame, moved by its
+        // shift (clip-space x: shift * width / 2 pixels), as the present lays it.
+        const auto hud=presentation.readback_hud_layer();
+        if(hud.size()>=size && left.size()>=size) {
+            // SFR_TEST_STEREO_HUD_DUMP=1 (testing): the layer's coverage as a
+            // grey picture beside the screenshot (<path>.hud.pgm), to compare
+            // the halves where the HUD is.
+            static const bool dump=[]{ const char* t=std::getenv("SFR_TEST_STEREO_HUD_DUMP"); return t && *t=='1'; }();
+            if(dump) {
+                std::ofstream grey(std::string(path)+".hud.pgm",std::ios::binary);
+                grey << "P5\n" << width << ' ' << height << "\n255\n";
+                for(uint64_t i=0;i<uint64_t(width)*height;++i) grey.put(char(hud[i*4+3]));
+            }
+            const int moved=int(std::lround(presentation.hud_layer_shift()*float(width)*0.5f));
+            const auto over=[&](std::vector<uint8_t>& eye,int shift) {
+                for(uint32_t y=0;y<height;++y)
+                    for(uint32_t x=0;x<width;++x) {
+                        const int from=int(x)-shift;
+                        if(from<0 || from>=int(width)) continue;
+                        const uint8_t* h=hud.data()+(uint64_t(y)*width+uint32_t(from))*4;
+                        uint8_t* e=eye.data()+(uint64_t(y)*width+x)*4;
+                        for(uint32_t c=0;c<3;++c) e[c]=uint8_t((std::min)(255,int(h[c])+(e[c]*(255-h[3])+127)/255));
+                    }
+            };
+            over(left,moved);
+            over(pixels,-moved);
+        }
         if(left.size()>=size) {
             std::vector<uint8_t> both(size);
             const uint32_t half=width/2;
@@ -672,6 +699,7 @@ static double limit_frame_rate() {
 // The original saves viewport/scissor, binds the back buffer as RT0, resolves
 // it into the front buffer, restores the saved state and swaps the front buffer
 // (VdSwap/VdPersistDisplay). Viewport, scissor and RT0 end unchanged.
+namespace sfr { void note_task_draw(bool back_buffer, bool samples_resolve, bool viewport_transform); }
 namespace sfr { std::atomic<uint32_t> present_count{0}; std::atomic<uint32_t> say_done_present{0}; }
 // Time base for the present log (seconds since the runtime started).
 static const auto process_start=std::chrono::steady_clock::now();
@@ -1635,15 +1663,12 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         }
     }
 
-    // The stereo test view's HUD depth (race_stereo.cpp, Issue #460): each
-    // eye's race HUD (the sprite drawer's draws, 824C08A4, orthographic onto
-    // the back buffer) moves sideways by that eye's shift, so the HUD stands
-    // at a distance instead of at infinity. Anchoring's offset, if any, stays.
-    if(const float shift=sfr::race_stereo::hud_shift();
-       shift!=0.0f && (memory.load<uint32_t>(uint64_t(device)+10572)&0x3F) && !presentation.target_is_surface() &&
-       uint32_t(ctx.lr)==0x824C08A4 && memory.load<uint32_t>(uint64_t(device)+0x3148)==sfr::GuestGraphics::color_handle) {
-        if(draw.shared.screen_space_offset[1]==0.0f) draw.shared.screen_space_offset[1]=1.0f;
-        draw.shared.screen_space_offset[0]+=shift;
+    // SFR_TEST_TASK_TIMES: where each key-8 task kind's draws go (race_task_hooks.cpp).
+    if(draw_call_timing()) {
+        const uint32_t primary=draw.shared.texture_2d[0];
+        sfr::note_task_draw(memory.load<uint32_t>(uint64_t(device)+0x3148)==sfr::GuestGraphics::color_handle,
+                            primary && graphics().renderer().is_resolved_texture(primary),
+                            (memory.load<uint32_t>(uint64_t(device)+10572)&0x3F)!=0);
     }
 
     // Ultrawide: the title's 3D cameras are built for the wide frame at boot
@@ -1661,6 +1686,22 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
     // it into RB_COLOR_MASK (+10460) for a bound RT0; the native device binds RT0
     // without running it, so read the render state directly.
     draw.write_mask=uint8_t(memory.load<uint32_t>(uint64_t(device)+12036)&0xF);
+    // The stereo test view's HUD layer (race_stereo.cpp, Issue #460): starts
+    // transparent and is laid over each eye, so it keeps premultiplied colour
+    // and coverage. Colour blends as the title asks; alpha is written and
+    // becomes the coverage: an over blend (one minus source alpha onto the
+    // colour) covers by the source's alpha, anything else (additive) adds
+    // colour and covers nothing.
+    if(graphics().hud_layer()) {
+        // (Not for a draw that writes no colour: a stencil shape.)
+        if(draw.write_mask&7) draw.write_mask|=8;
+        if(draw.blend.blendEnabled) {
+            const bool over=draw.blend.dstBlend==plume::RenderBlend::INV_SRC_ALPHA;
+            draw.blend.srcBlendAlpha=over ? plume::RenderBlend::ONE : plume::RenderBlend::ZERO;
+            draw.blend.dstBlendAlpha=over ? plume::RenderBlend::INV_SRC_ALPHA : plume::RenderBlend::ONE;
+            draw.blend.blendOpAlpha=plume::RenderBlendOperation::ADD;
+        }
+    }
     // The native depth, or (drawing into one of the title's own surfaces)
     // that surface's depth, which stands for the depth surface it binds.
     const uint32_t depth_binding=memory.load<uint32_t>(uint64_t(device)+0x3158);
@@ -1849,8 +1890,7 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         }
         // Not for a player a Kinect or a camera drives: they do the pose.
         const bool shown=action && *action!=sfr::prompts::Action::count && !sfr::nui_body_from_sensor() && !sfr::camera_controls_player(player,sfr::camera_motion_active());
-        if(shown) sfr::prompts::note_sighting({frame_x(lo[0]),frame_y(lo[1]),frame_x(hi[0]),frame_y(hi[1]),player,*action,
-                                               sfr::race_stereo::current_eye()});
+        if(shown) sfr::prompts::note_sighting({frame_x(lo[0]),frame_y(lo[1]),frame_x(hi[0]),frame_y(hi[1]),player,*action});
         // SFR_GUIDE_TRACE=1: each frame of a pose figure the title shows; =2 also
         // sprites from other textures of that size and format.
         static const int trace=[]{ const char* t=std::getenv("SFR_GUIDE_TRACE"); return t ? std::atoi(t) : 0; }();

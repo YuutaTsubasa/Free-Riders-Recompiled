@@ -31,9 +31,12 @@ void keep_left_eye();
 // in a frame drawn once.
 void hold_ui(bool on);
 bool holding_ui();
-// The eye being drawn in a stereo frame (0 left, 1 right; 0 otherwise).
-uint32_t current_eye();
-// The current eye's HUD shift in clip space (0 outside a stereo frame), for
-// the race HUD's draws (guest_graphics_hooks.cpp).
-float hud_shift();
+// The HUD's task kinds in the full-frame passes (phase key 8): the left
+// eye's passes leave them out; in the right eye's they run once, drawn into
+// the HUD layer (begin_hud, hud_task), which the present lays over both eyes.
+bool hud_kind(uint32_t task_kind);
+// At the first HUD task of the right eye's full-frame passes: the HUD layer.
+void begin_hud();
+// Around a HUD task's drawing in those passes.
+void hud_task(bool running);
 }

@@ -627,6 +627,15 @@ struct NativePresentation::Impl {
     std::unique_ptr<plume::RenderDescriptorSet> left_eye_texture;
     uint32_t left_eye_width = 0, left_eye_height = 0;
     bool stereo_pending = false;
+    // The stereo HUD layer (begin_hud_layer): drawn over both halves with this
+    // pipeline (premultiplied: one, one minus source alpha), through its own
+    // view of the layer's colour texture.
+    bool hud_pending = false;
+    float hud_shift = 0.0f;
+    std::unique_ptr<plume::RenderPipeline> blit_over_pipeline;
+    std::unique_ptr<plume::RenderTextureView> hud_view;
+    std::unique_ptr<plume::RenderDescriptorSet> hud_texture;
+    const plume::RenderTexture* hud_viewed = nullptr;
     void build_blit();
     void build_blit_targets();
     // The framebuffer's colour and depth textures and their framebuffer, at
@@ -1300,6 +1309,15 @@ void NativePresentation::Impl::build_blit() {
     pipeline_desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
     blit_pipeline = device.createGraphicsPipeline(pipeline_desc);
     if (!blit_pipeline) unavailable("blit pipeline");
+    // The stereo HUD layer's (begin_hud_layer): premultiplied over.
+    plume::RenderBlendDesc over = plume::RenderBlendDesc::Copy();
+    over.blendEnabled = true;
+    over.dstBlend = plume::RenderBlend::INV_SRC_ALPHA;
+    over.srcBlendAlpha = plume::RenderBlend::ZERO;
+    over.dstBlendAlpha = plume::RenderBlend::ONE;
+    pipeline_desc.renderTargetBlend[0] = over;
+    blit_over_pipeline = device.createGraphicsPipeline(pipeline_desc);
+    if (!blit_over_pipeline) unavailable("blit over pipeline");
 
     build_blit_targets();
 }
@@ -1934,6 +1952,10 @@ void NativePresentation::Impl::rescale(uint32_t percent) {
     left_eye_texture.reset();
     left_eye_view.reset();
     left_eye.reset();
+    hud_texture.reset();
+    hud_view.reset();
+    hud_viewed = nullptr;
+    hud_pending = false;
     blit_view.reset();
     framebuffer.reset();
     depth.reset();
@@ -2343,6 +2365,54 @@ void NativePresentation::keep_left_eye() {
 }
 
 bool NativePresentation::stereo_pending() const noexcept { return impl_->stereo_pending && impl_->left_eye; }
+
+void NativePresentation::begin_hud_layer(float shift) {
+    auto& impl = *impl_;
+    // The layer as a render surface of the framebuffer's size: its colour
+    // cleared to transparent, its depth and stencil the framebuffer's as they
+    // are now (the HUD tests the scene's depth, and its gauges a stencil shape
+    // drawn before it), as on screen. The target the title had stays current.
+    auto* const previous = impl.target;
+    const uint32_t previous_width = impl.target_logical_width, previous_height = impl.target_logical_height;
+    set_target(hud_layer_key, impl.width, impl.height, impl.width, impl.height);
+    NativeClear transparent;
+    transparent.color = true;
+    transparent.color_value = {0.0f, 0.0f, 0.0f, 0.0f};
+    clear(transparent);
+    struct CopyDepth {
+        plume::RenderTexture* source;
+        plume::RenderTexture* target;
+        void operator()(plume::RenderCommandList& list, uint64_t) const {
+            const std::array<plume::RenderTextureBarrier, 2> before{
+                plume::RenderTextureBarrier(source, plume::RenderTextureLayout::COPY_SOURCE),
+                plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_DEST)};
+            list.barriers(plume::RenderBarrierStage::COPY, before.data(), uint32_t(before.size()));
+            list.copyTexture(target, source);
+            const std::array<plume::RenderTextureBarrier, 2> after{
+                plume::RenderTextureBarrier(source, plume::RenderTextureLayout::DEPTH_WRITE),
+                plume::RenderTextureBarrier(target, plume::RenderTextureLayout::DEPTH_WRITE)};
+            list.barriers(plume::RenderBarrierStage::GRAPHICS, after.data(), uint32_t(after.size()));
+        }
+    };
+    auto* const layer = impl.target;
+    if (layer->depth && layer->width == impl.render_width && layer->height == impl.render_height)
+        record_async(CopyDepth{impl.depth.get(), layer->depth.get()});
+    impl.target = previous;
+    impl.target_logical_width = previous_width;
+    impl.target_logical_height = previous_height;
+    impl.hud_pending = true;
+    impl.hud_shift = shift;
+}
+
+std::vector<uint8_t> NativePresentation::readback_hud_layer() {
+    const auto found = impl_->surfaces.find(hud_layer_key);
+    if (!impl_->hud_pending || found == impl_->surfaces.end() || !found->second ||
+        found->second->width != impl_->render_width || found->second->height != impl_->render_height)
+        return {};
+    return readback(*found->second->color, plume::RenderTextureLayout::COLOR_WRITE);
+}
+
+float NativePresentation::hud_layer_shift() const noexcept { return impl_->hud_pending ? impl_->hud_shift : 0.0f; }
 
 std::vector<uint8_t> NativePresentation::readback_left_eye() {
     if (!impl_->left_eye) return {};
@@ -2835,21 +2905,68 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         }
         impl_->command_list->setGraphicsPushConstants(0, constants.data());
         impl_->command_list->drawInstanced(3, 1, 0, 0);
+        // The stereo HUD layer (begin_hud_layer) over each eye's half, moved
+        // by its shift: a clip-space x of the whole eye frame is half that
+        // eye's view width in pixels.
+        const auto hud_found = impl_->surfaces.find(hud_layer_key);
+        plume::RenderTexture* const hud = stereo && std::exchange(impl_->hud_pending, false) &&
+            hud_found != impl_->surfaces.end() && hud_found->second ? hud_found->second->color.get() : nullptr;
+        if (hud) {
+            if (hud != impl_->hud_viewed || !impl_->hud_texture) {
+                auto& device = impl_->graphics->device();
+                impl_->hud_view = hud->createTextureView(plume::RenderTextureViewDesc::Texture2D(plume::RenderFormat::B8G8R8A8_UNORM));
+                plume::RenderDescriptorSetBuilder textures;
+                textures.begin();
+                textures.addTexture(0);
+                textures.end();
+                impl_->hud_texture = textures.create(&device);
+                if (!impl_->hud_view || !impl_->hud_texture) unavailable("stereo HUD layer view");
+                impl_->hud_texture->setTexture(0, hud, plume::RenderTextureLayout::SHADER_READ, impl_->hud_view.get());
+                impl_->hud_viewed = hud;
+            }
+            impl_->command_list->setFramebuffer(nullptr);
+            impl_->command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                plume::RenderTextureBarrier(hud, plume::RenderTextureLayout::SHADER_READ));
+            impl_->command_list->setFramebuffer(impl_->blit_targets[texture_index].get());
+            std::array<uint32_t, 32> picture_only{};
+            std::copy(constants.begin(), constants.begin() + 2, picture_only.begin());
+            impl_->command_list->setPipeline(impl_->blit_over_pipeline.get());
+            impl_->command_list->setGraphicsDescriptorSet(impl_->hud_texture.get(), 0);
+            impl_->command_list->setGraphicsPushConstants(0, picture_only.data());
+            for (int eye = 0; eye < 2; ++eye) {
+                const float eye_x = viewport.x + (eye ? stereo_half : 0.0f);
+                const float eye_width = eye ? viewport.width - stereo_half : stereo_half;
+                const float moved = (eye ? -impl_->hud_shift : impl_->hud_shift) * eye_width * 0.5f;
+                const plume::RenderViewport eye_view(eye_x + moved, viewport.y, eye_width, viewport.height);
+                const plume::RenderRect eye_scissor(int32_t(eye_x), int32_t(viewport.y), int32_t(eye_x + eye_width),
+                                                    int32_t(viewport.y + viewport.height));
+                impl_->command_list->setViewports(&eye_view, 1);
+                impl_->command_list->setScissors(&eye_scissor, 1);
+                impl_->command_list->drawInstanced(3, 1, 0, 0);
+            }
+            impl_->command_list->setScissors(&scissor, 1);
+            impl_->command_list->setPipeline(impl_->blit_pipeline.get());
+            impl_->command_list->setFramebuffer(nullptr);
+            impl_->command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                plume::RenderTextureBarrier(hud, plume::RenderTextureLayout::COLOR_WRITE));
+            impl_->command_list->setFramebuffer(impl_->blit_targets[texture_index].get());
+        }
         if (!sightings.empty()) {
             // Pixel art of solid rectangles (control_prompts.h), cleared a
             // colour at a time in small batches like the line below.
-            // A stereo frame: each eye's half gets its own prompts, placed in it.
+            // A stereo frame: each eye's half gets the prompts, placed in it.
             const int eyes = stereo ? 2 : 1;
             for (int eye = 0; eye < eyes; ++eye) {
                 const float eye_width = viewport.width / float(eyes);
-                const float view[4] = {viewport.x + eye_width * float(eye), viewport.y, eye_width, viewport.height};
+                // Moved with the HUD layer (the figures are part of it).
+                const float moved = stereo ? (eye ? -impl_->hud_shift : impl_->hud_shift) * eye_width * 0.5f : 0.0f;
+                const float view[4] = {viewport.x + eye_width * float(eye) + moved, viewport.y, eye_width, viewport.height};
                 const int w = int(out_width), h = int(out_height);
                 // In a stereo frame each prompt stays inside its eye's half.
                 const int left_edge = stereo ? std::clamp(int(view[0]), 0, w) : 0;
                 const int right_edge = stereo ? std::clamp(int(view[0] + view[2]), left_edge, w) : w;
                 std::vector<plume::RenderRect> batch;
                 for (const prompts::Sighting& sighting : sightings) {
-                    if (stereo && sighting.eye != uint32_t(eye)) continue;
                     const auto bindings = prompts::bindings(sighting.player);
                     const auto pieces = prompts::prompt_pieces(sighting.action, prompts::device(sighting.player, touch_shown),
                                                                bindings ? *bindings : default_bindings(sighting.player));
