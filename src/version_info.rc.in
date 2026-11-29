@@ -1,0 +1,36 @@
+// Version information for the Windows programs (file Properties > Details):
+// the product, the release's version and the license. CMakeLists.txt
+// configures one copy per program (sfr_add_version_info) with the version from
+// scripts/package_android.py's VERSION_NAME. Unknown, unnamed programs are what
+// antivirus heuristics flag first, so every shipped exe carries this.
+// The numbers below are VS_FF_*, VOS_NT_WINDOWS32 and VFT_APP from winver.h,
+// written out so the resource includes nothing (see CMAKE_NINJA_CMCLDEPS_RC).
+1 VERSIONINFO
+FILEVERSION @SFR_RC_VERSION_COMMAS@
+PRODUCTVERSION @SFR_RC_VERSION_COMMAS@
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Free Riders Recompiled contributors"
+            VALUE "FileDescription", "@SFR_RC_DESCRIPTION@"
+            VALUE "FileVersion", "@SFR_RC_VERSION@"
+            VALUE "InternalName", "@SFR_RC_INTERNAL_NAME@"
+            VALUE "LegalCopyright", "Free Riders Recompiled contributors. Licensed under the GNU GPL v3."
+            VALUE "OriginalFilename", "@SFR_RC_FILE_NAME@"
+            VALUE "ProductName", "Free Riders Recompiled"
+            VALUE "ProductVersion", "@SFR_RC_VERSION@"
+            VALUE "Comments", "Open-source PC port of Sonic Free Riders. https://github.com/YuutaTsubasa/Free-Riders-Recompiled"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
