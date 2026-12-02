@@ -1,0 +1,43 @@
+CORE_INPUT_SCRIPT 1 60000
+[menu_ready]
+0 pad 0 1 0 0 0 0 0 0 0
+120000 say ok
+382500 say ok
+645000 say ok
+907500 say start
+2407500 say ok
+3007500 say right
+3607500 say ok
+4207500 say metalcity
+4807500 say ok
+5407500 say ok
+6007500 say right
+6607500 say ok
+7207500 say ok
+7807500 say ok
+8407500 say ok
+9007500 say ok
+9607500 say ok
+10207500 say ok
+10807500 say ok
+11407500 say ok
+12007500 say ok
+[race_begin]
+# MC1 pause route; 60000 ticks per second. Camera motion uses real elapsed time.
+0 pad 0 1 0x2000 0 0 0 -32767 0 0
+480000 pad 0 1 0x0010 0 0 0 0 0 0
+486000 pad 0 1 0 0 0 0 0 0 0
+600000 pad 0 1 0 0 0 -30000 0 0 0
+618000 pad 0 1 0 0 0 0 0 0 0
+720000 pad 0 1 0 0 0 -30000 0 0 0
+738000 pad 0 1 0 0 0 0 0 0 0
+840000 pad 0 1 0 0 0 -30000 0 0 0
+858000 pad 0 1 0 0 0 0 0 0 0
+990000 pad 0 1 0x1000 0 0 0 0 0 0
+996000 pad 0 1 0 0 0 0 0 0 0
+1110000 pad 0 1 0 0 0 0 32767 16000 10000
+1230000 pad 0 1 0 0 0 0 0 0 0
+1290000 pad 0 1 0x4000 0 0 0 0 0 0
+1296000 pad 0 1 0 0 0 0 0 0 0
+1350000 pad 0 1 0x2000 0 0 0 0 0 0
+1356000 pad 0 1 0 0 0 0 0 0 0
