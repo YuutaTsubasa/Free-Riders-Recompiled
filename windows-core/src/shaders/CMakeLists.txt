@@ -1,0 +1,55 @@
+set(SFR_DXC_DLL "" CACHE FILEPATH "Optional developer DXC DLL fallback; shipping builds use shader-tools beside the executable")
+set(shader_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_command(OUTPUT "${shader_generated}/shader_recompiler.cpp" "${shader_generated}/shader_text.h"
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/shaders/prepare_vendor.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor" "${shader_generated}" "${CMAKE_CURRENT_SOURCE_DIR}/raw_fetch.hlsl"
+  DEPENDS vendor/shader_recompiler.cpp vendor/shader_common.h raw_fetch.hlsl fetch_formats.inc "${CMAKE_SOURCE_DIR}/tools/shaders/prepare_vendor.py")
+set(shader_mspack "${CMAKE_SOURCE_DIR}/thirdparty/XenonRecomp/thirdparty/libmspack/libmspack/mspack")
+add_library(sfr_shaders STATIC container.cpp asset_index.cpp asset_container.cpp dxc.cpp translator.cpp shader_library.cpp
+  "${shader_mspack}/lzxd.c"
+  "${shader_generated}/shader_recompiler.cpp" legacy/shader_inputs.cpp legacy/vertex_palette.cpp legacy/loop_constants.cpp)
+target_include_directories(sfr_shaders PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/vendor" "${shader_generated}")
+target_link_libraries(sfr_shaders PRIVATE fmt::fmt xxHash::xxhash XenonUtils)
+target_include_directories(sfr_shaders PRIVATE "${shader_mspack}" "${CMAKE_SOURCE_DIR}/thirdparty/XenonRecomp/thirdparty/TinySHA1")
+target_compile_definitions(sfr_shaders PRIVATE SFR_DXC_DLL=L"${SFR_DXC_DLL}")
+set_source_files_properties("${shader_generated}/shader_recompiler.cpp" PROPERTIES COMPILE_OPTIONS "/FI${CMAKE_CURRENT_SOURCE_DIR}/vendor_pch.h")
+add_executable(shader_test "${CMAKE_SOURCE_DIR}/tests/shaders/shader_test.cpp")
+target_link_libraries(shader_test PRIVATE sfr_shaders xxHash::xxhash)
+add_test(NAME shaders COMMAND shader_test)
+set_tests_properties(shaders PROPERTIES TIMEOUT 60)
+add_executable(shadow_gate_test "${CMAKE_SOURCE_DIR}/tests/shaders/shadow_gate_test.cpp")
+target_link_libraries(shadow_gate_test PRIVATE sfr_shaders)
+foreach(setting IN ITEMS unset off on 0 1 lit view_s view_gate view_base view_normal view_nosample view_light view_add invalid)
+  add_test(NAME shader_shadow_gate_${setting} COMMAND shadow_gate_test ${setting})
+  set_tests_properties(shader_shadow_gate_${setting} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+add_executable(raw_fetch_test "${CMAKE_SOURCE_DIR}/tests/shaders/raw_fetch_test.cpp")
+target_link_libraries(raw_fetch_test PRIVATE sfr_shaders d3d12 dxgi)
+target_compile_definitions(raw_fetch_test PRIVATE SFR_RAW_FETCH_HLSL="${CMAKE_CURRENT_SOURCE_DIR}/raw_fetch.hlsl")
+add_test(NAME shader_raw_fetch_warp COMMAND raw_fetch_test)
+set_tests_properties(shader_raw_fetch_warp PROPERTIES TIMEOUT 90)
+add_executable(shader_equivalence_test "${CMAKE_SOURCE_DIR}/tests/shaders/equivalence_test.cpp")
+target_link_libraries(shader_equivalence_test PRIVATE sfr_shaders)
+target_compile_definitions(shader_equivalence_test PRIVATE SFR_COMMON_HLSL="${CMAKE_CURRENT_SOURCE_DIR}/vendor/shader_common.h")
+set(SFR_SHADER_PACK "" CACHE FILEPATH "Optional private corpus for HLSL translation validation")
+set(SFR_SHADER_IMAGE "" CACHE FILEPATH "Optional private decoded XEX for additional shader validation")
+add_test(NAME shader_gap_corpus COMMAND shader_test "${SFR_SHADER_IMAGE}")
+set_tests_properties(shader_gap_corpus PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME shader_translation_budget COMMAND shader_equivalence_test --translation-budget "${SFR_SHADER_PACK}" "${SFR_SHADER_IMAGE}")
+set_tests_properties(shader_translation_budget PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+# Link the same translator with only the pre-round-5 replacement routine restored.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS translator.cpp)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/translator.cpp" shader_baseline)
+string(REPLACE "\"text_replace.h\"" "\"${CMAKE_SOURCE_DIR}/tests/shaders/reference/old_text_replace.h\"" shader_baseline "${shader_baseline}")
+file(WRITE "${shader_generated}/translator_baseline.cpp" "${shader_baseline}")
+add_executable(shader_translation_baseline "${CMAKE_SOURCE_DIR}/tests/shaders/equivalence_test.cpp"
+  "${shader_generated}/translator_baseline.cpp")
+target_link_libraries(shader_translation_baseline PRIVATE sfr_shaders fmt::fmt)
+target_include_directories(shader_translation_baseline PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${shader_generated}")
+target_compile_definitions(shader_translation_baseline PRIVATE SFR_COMMON_HLSL="${CMAKE_CURRENT_SOURCE_DIR}/vendor/shader_common.h")
+add_test(NAME shader_translation_text COMMAND ${Python3_EXECUTABLE}
+  "${CMAKE_SOURCE_DIR}/tests/shaders/compare_translation.py"
+  $<TARGET_FILE:shader_equivalence_test> $<TARGET_FILE:shader_translation_baseline> "${SFR_SHADER_PACK}" "${SFR_SHADER_IMAGE}")
+set_tests_properties(shader_translation_text PROPERTIES TIMEOUT 190 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+add_test(NAME shader_translation_compare_driver COMMAND ${Python3_EXECUTABLE}
+  "${CMAKE_SOURCE_DIR}/tests/shaders/test_compare_translation.py")
