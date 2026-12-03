@@ -213,8 +213,11 @@ static uint32_t screenshot_due() {
     return screenshot_presents>=screenshot_skip() && next%screenshot_every()==0 ? next : 0;
 }
 void save_screenshot() {
-    const char* path=std::getenv("SFR_SCREENSHOT");
-    if(!path) return;
+    // Read once (it runs every present).
+    static const std::string setting=[]{ const char* t=std::getenv("SFR_SCREENSHOT"); return std::string(t?t:""); }();
+    static const bool on=std::getenv("SFR_SCREENSHOT")!=nullptr;
+    if(!on) return;
+    const char* path=setting.c_str();
     uint32_t& presents=screenshot_presents;
     const uint32_t every=screenshot_every(), skip=screenshot_skip();
     if(presents++<skip || presents%every) return;
@@ -2594,9 +2597,12 @@ SFR_GRAPHICS_HOOK(sub_824FAB08) {
         // SFR_RESOLVE_DUMP_AFTER=N waits for the Nth present, so a race's
         // resolves are dumped rather than the title's first few.
         static const uint32_t after=[]{ const char* t=std::getenv("SFR_RESOLVE_DUMP_AFTER"); return t?uint32_t(std::strtoul(t,nullptr,10)):0u; }();
-        if(const char* pattern=std::getenv("SFR_RESOLVE_DUMP"); pattern && dumps<6 && sfr::present_count>=after) {
+        // Read once: a frame has many resolves, and getenv was about 0.7% of
+        // the main thread in a race (sampled on Windows, 0.10.78).
+        static const std::string pattern=[]{ const char* t=std::getenv("SFR_RESOLVE_DUMP"); return std::string(t?t:""); }();
+        if(!pattern.empty() && dumps<6 && sfr::present_count>=after) {
             char path[1024];
-            std::snprintf(path,sizeof path,pattern,int(dumps++));
+            std::snprintf(path,sizeof path,pattern.c_str(),int(dumps++));
             write_framebuffer(path);
             std::cerr << "NATIVE_RESOLVE_DUMP path=" << path << " base=0x" << std::hex << destination_base
                       << std::dec << '\n';
