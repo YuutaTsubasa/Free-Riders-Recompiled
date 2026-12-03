@@ -48,6 +48,7 @@
 #include "performance_hint.h"
 #include "host_core_plan.h"
 #include "host_thread_stats.h"
+#include "race_stereo.h"
 #include <vector>
 #ifdef _WIN32
 #define NOMINMAX
@@ -79,8 +80,54 @@ sfr::GuestGraphics& graphics() {
 // framebuffer, with the presented area stretched over it as present() does.
 void write_framebuffer(const char* path) {
     auto& presentation=graphics().presentation();
-    const auto pixels=presentation.readback_color();
+    auto pixels=presentation.readback_color();
     const uint32_t width=presentation.render_width(), height=presentation.render_height(), size=width*height*4;
+    // A stereo frame (race_stereo.cpp) is shown as both eyes squeezed side
+    // by side (NativePresentation::keep_left_eye): written the same way, each
+    // pair of pixels averaged as the present's linear filter halves them.
+    if(presentation.stereo_pending() && pixels.size()>=size) {
+        auto left=presentation.readback_left_eye();
+        // The HUD layer (premultiplied) over each eye's frame, moved by its
+        // shift (clip-space x: shift * width / 2 pixels), as the present lays it.
+        const auto hud=presentation.readback_hud_layer();
+        if(hud.size()>=size && left.size()>=size) {
+            // SFR_TEST_STEREO_HUD_DUMP=1 (testing): the layer's coverage as a
+            // grey picture beside the screenshot (<path>.hud.pgm), to compare
+            // the halves where the HUD is.
+            static const bool dump=[]{ const char* t=std::getenv("SFR_TEST_STEREO_HUD_DUMP"); return t && *t=='1'; }();
+            if(dump) {
+                std::ofstream grey(std::string(path)+".hud.pgm",std::ios::binary);
+                grey << "P5\n" << width << ' ' << height << "\n255\n";
+                for(uint64_t i=0;i<uint64_t(width)*height;++i) grey.put(char(hud[i*4+3]));
+            }
+            const int moved=int(std::lround(presentation.hud_layer_shift()*float(width)*0.5f));
+            const auto over=[&](std::vector<uint8_t>& eye,int shift) {
+                for(uint32_t y=0;y<height;++y)
+                    for(uint32_t x=0;x<width;++x) {
+                        const int from=int(x)-shift;
+                        if(from<0 || from>=int(width)) continue;
+                        const uint8_t* h=hud.data()+(uint64_t(y)*width+uint32_t(from))*4;
+                        uint8_t* e=eye.data()+(uint64_t(y)*width+x)*4;
+                        for(uint32_t c=0;c<3;++c) e[c]=uint8_t((std::min)(255,int(h[c])+(e[c]*(255-h[3])+127)/255));
+                    }
+            };
+            over(left,moved);
+            over(pixels,-moved);
+        }
+        if(left.size()>=size) {
+            std::vector<uint8_t> both(size);
+            const uint32_t half=width/2;
+            for(uint32_t y=0;y<height;++y)
+                for(uint32_t x=0;x<width;++x) {
+                    const auto& eye=x<half ? left : pixels;
+                    const uint32_t local=x<half ? x : x-half, span=x<half ? half : width-half;
+                    const uint64_t a=uint64_t(local)*width/span, b=(std::min)(a+1,uint64_t(width-1));
+                    for(uint32_t c=0;c<4;++c)
+                        both[(uint64_t(y)*width+x)*4+c]=uint8_t((eye[(uint64_t(y)*width+a)*4+c]+eye[(uint64_t(y)*width+b)*4+c]+1)/2);
+                }
+            pixels=std::move(both);
+        }
+    }
     const auto logical_area=presentation.presented_area();
     const auto rectangle=presentation.render_rectangle(plume::RenderRect(0,0,int32_t(logical_area.first),int32_t(logical_area.second)));
     const std::pair<uint32_t,uint32_t> area{uint32_t(rectangle.right),uint32_t(rectangle.bottom)};
@@ -114,7 +161,14 @@ void write_framebuffer(const char* path) {
     u32(40); u32(width); u32(uint32_t(-int32_t(height))); u16(1); u16(32); u32(0); u32(size); u32(2835); u32(2835); u32(0); u32(0);
     out.write(reinterpret_cast<const char*>(rows),std::streamsize(size));
 }
+}
 
+namespace sfr {
+// For the stereo test view's mid-frame pictures (race_stereo.cpp).
+void write_framebuffer(const char* path) { ::write_framebuffer(path); }
+}
+
+namespace {
 // SFR_FLAT_FRAME_TRACE=<file%d.bmp>: read every presented frame back and,
 // when it is nearly one colour (the spread of a sample of pixels' brightness
 // under 8, any colour: white, beige, black) right after a frame that was not
@@ -648,6 +702,7 @@ static double limit_frame_rate() {
 // The original saves viewport/scissor, binds the back buffer as RT0, resolves
 // it into the front buffer, restores the saved state and swaps the front buffer
 // (VdSwap/VdPersistDisplay). Viewport, scissor and RT0 end unchanged.
+namespace sfr { void note_task_draw(bool back_buffer, bool samples_resolve, bool viewport_transform); }
 namespace sfr { std::atomic<uint32_t> present_count{0}; std::atomic<uint32_t> say_done_present{0}; }
 // Time base for the present log (seconds since the runtime started).
 static const auto process_start=std::chrono::steady_clock::now();
@@ -663,6 +718,8 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
     // Preload in the menu; actual geometry is drawn in the Avatar's pass.
     graphics().presentation().prepare_player_model();
     save_screenshot();
+    // The stereo HUD layer takes no more draws (race_stereo.cpp, end).
+    graphics().set_hud_layer(false);
     trace_flat_frames();
     // Submitting the frame and waiting for it: what the CPU spends beyond
     // recording, which is where a GPU-bound frame shows up.
@@ -1611,6 +1668,14 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         }
     }
 
+    // SFR_TEST_TASK_TIMES: where each key-8 task kind's draws go (race_task_hooks.cpp).
+    if(draw_call_timing()) {
+        const uint32_t primary=draw.shared.texture_2d[0];
+        sfr::note_task_draw(memory.load<uint32_t>(uint64_t(device)+0x3148)==sfr::GuestGraphics::color_handle,
+                            primary && graphics().renderer().is_resolved_texture(primary),
+                            (memory.load<uint32_t>(uint64_t(device)+10572)&0x3F)!=0);
+    }
+
     // Ultrawide: the title's 3D cameras are built for the wide frame at boot
     // (the race needs that). While a 1280/880-wide view is on screen (menus,
     // calibration), the scene they draw is the wide one squeezed into 16:9:
@@ -1626,6 +1691,22 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
     // it into RB_COLOR_MASK (+10460) for a bound RT0; the native device binds RT0
     // without running it, so read the render state directly.
     draw.write_mask=uint8_t(memory.load<uint32_t>(uint64_t(device)+12036)&0xF);
+    // The stereo test view's HUD layer (race_stereo.cpp, Issue #460): starts
+    // transparent and is laid over each eye, so it keeps premultiplied colour
+    // and coverage. Colour blends as the title asks; alpha is written and
+    // becomes the coverage: an over blend (one minus source alpha onto the
+    // colour) covers by the source's alpha, anything else (additive) adds
+    // colour and covers nothing.
+    if(graphics().hud_layer()) {
+        // (Not for a draw that writes no colour: a stencil shape.)
+        if(draw.write_mask&7) draw.write_mask|=8;
+        if(draw.blend.blendEnabled) {
+            const bool over=draw.blend.dstBlend==plume::RenderBlend::INV_SRC_ALPHA;
+            draw.blend.srcBlendAlpha=over ? plume::RenderBlend::ONE : plume::RenderBlend::ZERO;
+            draw.blend.dstBlendAlpha=over ? plume::RenderBlend::INV_SRC_ALPHA : plume::RenderBlend::ONE;
+            draw.blend.blendOpAlpha=plume::RenderBlendOperation::ADD;
+        }
+    }
     // The native depth, or (drawing into one of the title's own surfaces)
     // that surface's depth, which stands for the depth surface it binds.
     const uint32_t depth_binding=memory.load<uint32_t>(uint64_t(device)+0x3158);

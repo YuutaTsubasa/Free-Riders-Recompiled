@@ -136,7 +136,10 @@ void GuestGraphics::select_target(uint32_t device) {
         if (!attachment) attachment = memory_.load<uint32_t>(uint64_t(device) + 0x3158);
     }
     if (!attachment || attachment == color_handle || attachment == depth_handle) {
-        native.set_target(0, 0, 0, 0, 0);
+        if (hud_layer_)
+            native.set_target(NativePresentation::hud_layer_key, native.width(), native.height(), native.width(), native.height());
+        else
+            native.set_target(0, 0, 0, 0, 0);
         return;
     }
     // The +36 word read by sub_824E9460 (attachment_size in guest_graphics_state.cpp).
