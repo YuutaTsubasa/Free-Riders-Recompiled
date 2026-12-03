@@ -1,0 +1,7 @@
+CORE_INPUT_SCRIPT 1 60000
+# Player one alone, then player two arrives holding LT and the stick forward; player one takes LT; player two is lost during the race.
+[race_begin]
+0 pad 0 1 0 0 0 0 0 0 0
+1000 pad 1 1 0 255 0 0 32767 0 0
+3000 pad 0 1 0 255 0 0 0 0 0
+4000 pad 1 0 0 0 0 0 0 0 0
