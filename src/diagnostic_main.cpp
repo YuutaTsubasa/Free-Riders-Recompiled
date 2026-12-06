@@ -498,6 +498,14 @@ static bool runs_on_core(unsigned processor) {
 }
 static void parallel_slow_access(uint64_t address);
 static void refresh_entry_observation();
+// The function a thread entered last, as the generated code names it. Entries
+// record only the address.
+static std::string entered_function_name(const GuestEntryState& entry) {
+    if (!entry.current_address) return {};
+    char name[16];
+    std::snprintf(name, sizeof name, "sub_%08X", entry.current_address);
+    return name;
+}
 // The calling guest thread leaves the global permit and runs on processor's
 // core permit, following the title when it moves the thread to another one.
 static void join_core(GuestExecution::Lease& permit, unsigned processor, uint32_t guest_id,
@@ -574,7 +582,7 @@ static void parallel_slow_access(uint64_t address) {
         const uint64_t count = ++pages[uint32_t(address >> 12)];
         if ((count & (count - 1)) == 0 && count >= 256)
             std::cerr << "PARALLEL_SLOW page=0x" << std::hex << (address >> 12) << "000 address=0x" << address
-                      << std::dec << " count=" << count << " function=" << guest_thread_state.entry.current_function << char(10);
+                      << std::dec << " count=" << count << " function=" << entered_function_name(guest_thread_state.entry) << char(10);
     }
     execution_permit->attach();
     parallel_attached(2);
@@ -4027,11 +4035,10 @@ const bool diagnostic_entries = [] {
     return !text || *text != '0';
 }();
 
-// What makes a thread's entries take enter_function_observed.
+// Whether all of this thread's entries take enter_function_observed.
 // Recomputed whenever one of the things it reads changes.
 static void refresh_entry_observation() {
     guest_thread_state.entry.watched = diagnostic_entries || guest_reach || unselected_user.active;
-    guest_thread_state.entry.observed = guest_thread_state.entry.parallel || guest_thread_state.entry.watched;
 }
 
 static void observe_function_entry(PPCContext&, const char*, uint32_t) __attribute__((noinline));
@@ -4065,7 +4072,6 @@ void enter_function_observed(PPCContext& ctx, const char* name, uint32_t address
     else guest_checkpoint_permit();
     // Cheap enough to keep either way: a stop still names the function it
     // happened in.
-    entry.current_function = name;
     entry.current_address = address;
     // A guest playing beside the permit is here for parallel_function_entry
     // and nothing below.
@@ -5030,7 +5036,7 @@ int main(int argc, char** argv) {
         if (const char* trace = std::getenv("SFR_PERMIT_HOLD_TRACE"); trace && *trace == '1')
             execution.set_long_hold([](uint64_t guest, double ms) {
                 std::cerr << "PERMIT_LONG_HOLD guest_id=" << guest << " ms=" << ms
-                          << " function=" << sfr::guest_thread_state.entry.current_function
+                          << " function=" << sfr::entered_function_name(sfr::guest_thread_state.entry)
                           << " address=0x" << std::hex << sfr::guest_thread_state.entry.current_address
                           << " lr=0x" << (sfr::current_context ? uint32_t(sfr::current_context->lr) : 0u) << std::dec
                           << " frame=" << sfr::present_count.load() << std::endl;
@@ -5304,7 +5310,7 @@ int main(int argc, char** argv) {
                         const auto cause = std::current_exception();
                         try {
                             std::ostringstream trace;
-                            trace << error.detail << " [guest_id=" << state.id << " function=" << sfr::guest_thread_state.entry.current_function
+                            trace << error.detail << " [guest_id=" << state.id << " function=" << sfr::entered_function_name(sfr::guest_thread_state.entry)
                                   << " address=0x" << std::hex << sfr::guest_thread_state.entry.current_address << " LR=0x" << context->lr
                                   << " r1=0x" << context->r1.u32 << " r3=0x" << context->r3.u32
                                   << " r10=0x" << context->r10.u32 << " r11=0x" << context->r11.u32
@@ -5622,7 +5628,7 @@ int main(int argc, char** argv) {
         return 4;
     } catch (const sfr::RuntimeStop& error) {
         std::cerr << "STOP " << error.category << " @0x" << std::hex << error.address << ": " << error.detail
-                  << "\nLAST_FUNCTION " << sfr::guest_thread_state.entry.current_function << " @0x" << sfr::guest_thread_state.entry.current_address
+                  << "\nLAST_FUNCTION " << sfr::entered_function_name(sfr::guest_thread_state.entry) << " @0x" << sfr::guest_thread_state.entry.current_address
                   << " LR=0x" << ctx.lr << std::dec << " calls=" << sfr::calls << '\n';
         return 3;
     } catch (const std::exception& error) {

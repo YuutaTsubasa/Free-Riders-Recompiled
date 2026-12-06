@@ -18,9 +18,10 @@ void guest_checkpoint_permit() {
     ++test_checkpoint_calls;
     if (test_checkpoint_lease) test_checkpoint_lease->checkpoint();
 }
-void enter_function_observed(PPCContext&, const char* name, uint32_t address) {
-    guest_thread_state.entry.observed = false;
-    guest_thread_state.entry.current_function = name;
+thread_local uint32_t test_observed_entries = 0;
+void enter_function_observed(PPCContext&, const char*, uint32_t address) {
+    ++test_observed_entries;
+    guest_thread_state.entry.watched = false;
     guest_thread_state.entry.current_address = address;
     guest_checkpoint();
 }
@@ -43,7 +44,7 @@ static void checkpoint_interval_contract() {
         sfr::test_checkpoint_interval = interval;
         sfr::test_checkpoint_calls = 0;
         sfr::guest_thread_state.entry = {};
-        sfr::guest_thread_state.entry.observed = false;
+        sfr::guest_thread_state.entry.watched = false;
         PPCContext context;
         for (uint32_t i=0; i<3*interval; ++i) {
             if (i%2) sfr::guest_checkpoint();
@@ -81,7 +82,7 @@ static void urgent_handoff_at_next_entry_interval() {
         sfr::test_checkpoint_interval = interval;
         sfr::test_checkpoint_calls = 0;
         sfr::guest_thread_state.entry = {};
-        sfr::guest_thread_state.entry.observed = false;
+        sfr::guest_thread_state.entry.watched = false;
         sfr::test_checkpoint_lease = owner.get();
         struct ResetLease { ~ResetLease() { sfr::test_checkpoint_lease = nullptr; } } reset;
         sfr::guest_checkpoint();
@@ -111,8 +112,43 @@ static void urgent_handoff_at_next_entry_interval() {
     sfr::guest_thread_state.entry = {};
 }
 
+// Which entries leave the inline path: a watched thread's, one that follows a
+// hook or a slow access, and a hook's own. Running beside the permit, and the
+// fields beside the tested ones, do not.
+static void full_entry_contract() {
+    PPCContext context;
+    const uint32_t plain = 0x82000010, hook = 0x82345678;
+    const auto observed = [&](auto set, uint32_t address) {
+        auto& entry = sfr::guest_thread_state.entry;
+        entry = {};
+        entry.watched = false;
+        entry.checkpoint_countdown = 5;
+        set(entry);
+        const uint32_t before = sfr::test_observed_entries;
+        sfr::enter_function(context, "entry", address);
+        require(entry.current_address == address && entry.checkpoint_countdown == 4, "every entry counts and names itself");
+        return sfr::test_observed_entries != before;
+    };
+    using Entry = sfr::GuestEntryState;
+    require(!observed([](Entry&) {}, plain), "a plain entry stays inline");
+    require(!observed([](Entry& e) { e.parallel = true; }, plain), "so does one beside the permit");
+    require(!observed([](Entry& e) { e.menu_stack_pointer = e.hook_depth = 1; e.graphics_kept = e.graphics_keep = true; }, plain),
+            "the fields after the tested ones do not count");
+    require(observed([](Entry& e) { e.watched = true; }, plain), "a watched thread's entry is observed");
+    require(observed([](Entry& e) { e.detach_at_entry = true; }, plain), "a slow access is followed");
+    require(observed([](Entry& e) { e.hook_stack_pointer = 1; }, plain), "an attached hook is followed");
+    require(observed([](Entry& e) { e.graphics_stack_pointer = 1; }, plain), "a graphics hook is followed");
+    require(observed([](Entry& e) { e.input_stack_pointer = 1; }, plain), "an input hook is followed");
+    const uint32_t index = (hook - sfr::hook_base) / 4, folded = index % sfr::hook_filter_bits;
+    sfr::hook_bits[index / 64] |= uint64_t(1) << (index % 64);
+    sfr::hook_filter[folded / 64] |= uint64_t(1) << (folded % 64);
+    require(observed([](Entry& e) { e.parallel = true; }, hook), "a hook's entry is observed");
+    sfr::guest_thread_state.entry = {};
+}
+
 int main() {
     try {
+        full_entry_contract();
         checkpoint_interval_contract();
         urgent_handoff_at_next_entry_interval();
         sfr::GuestMemory memory;
@@ -130,7 +166,7 @@ int main() {
         std::exception_ptr failure;
         std::thread worker([&] {
             try {
-                require(sfr::guest_thread_state.entry.observed && sfr::guest_thread_state.entry.watched &&
+                require(sfr::guest_thread_state.entry.watched &&
                         !sfr::guest_thread_state.entry.parallel && sfr::guest_thread_state.entry.checkpoint_countdown == 0,
                         "new host thread starts with independent entry state");
                 require(!memory.has_reservation(), "parent reservation is not inherited");

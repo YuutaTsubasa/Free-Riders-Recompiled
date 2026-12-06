@@ -252,21 +252,16 @@ inline void guest_checkpoint_at(Context& ctx, [[maybe_unused]] const uint8_t* ba
 template <class Context>
 inline void enter_function(Context& ctx, const char* name, uint32_t address) {
     GuestEntryState& entry = entry_thread_state(ctx).entry;
-    // A guest running beside the permit is observed only for hooks: an entry
-    // that is no hook, outside every hook, needs nothing more than the fast
-    // path. Taken out of line every time, these entries cost the main thread
-    // about 4 ms of an AYN Thor race frame once it ran beside the permit.
-    if (entry.observed) [[unlikely]] {
-        if (!entry.parallel || entry.watched || entry.hook_stack_pointer || entry.graphics_stack_pointer ||
-            entry.input_stack_pointer ||
-            entry.detach_at_entry || is_hook(address)) {
-            enter_function_observed(ctx, name, address);
-            return;
-        }
+    // Almost every entry is of a function that is no hook, by a thread with
+    // nothing to follow: that path falls straight through. The main thread of
+    // a race used to reach it through a branch marked unlikely, which the
+    // compiler had placed past the end of each function's own code.
+    if (entry.needs_full_entry() || is_hook(address)) [[unlikely]] {
+        enter_function_observed(ctx, name, address);
+        return;
     }
     if (entry.checkpoint_countdown) [[likely]] --entry.checkpoint_countdown;
     else guest_checkpoint_permit();
-    entry.current_function = name;
     entry.current_address = address;
 }
 void call_indirect(PPCContext&, uint8_t*, uint32_t);
