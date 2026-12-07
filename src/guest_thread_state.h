@@ -1,4 +1,6 @@
 #pragma once
+#include <cstddef>
+#include <cstring>
 #include <cstdint>
 
 namespace sfr {
@@ -18,43 +20,50 @@ struct GuestEntryState {
     // The permit needs one checkpoint in every few dozen (guest_checkpoint).
     uint32_t checkpoint_countdown = 0;
     // The function this thread entered last (named when it stops).
-    const char* current_function = "";
     uint32_t current_address = 0;
-    // Whether this thread's entries do more than checkpoint and name
-    // themselves: a guest running beside the permit, an audit in progress,
-    // the entry diagnostics. Until a thread sets it from what applies, every
-    // entry takes the full path.
-    bool observed = true;
-    // Whether anything beyond the permit wants to see every entry: the entry
-    // diagnostics, a reach log, an audit. A guest playing beside the permit
-    // is observed without being watched, and leaves early -- which keeps the
-    // thread_locals those three read out of every entry of a race.
-    bool watched = true;
-    // A guest running beside the permit rather than holding it, and how it
-    // follows a hooked call (diagnostic_main.cpp's parallel_function_entry).
-    bool parallel = false;
-    bool detach_at_entry = false;
+    // The sixteen bytes every function entry tests at once (needs_full_entry):
+    // while all of them are zero, an entry that is no hook only checkpoints
+    // and names itself.
+    //
+    // A guest inside a hooked call that attached it to the permit, and one
+    // holding the graphics lock for a graphics hook or the input lock for an
+    // input hook: the guest stack pointer at the outermost one's entry
+    // (diagnostic_main.cpp's parallel_function_entry).
     uint32_t hook_stack_pointer = 0;
-    // Holding the graphics lock for a graphics hook: the guest stack pointer
-    // at the outermost one's entry (released as hook_stack_pointer is).
     uint32_t graphics_stack_pointer = 0;
-    // The same for the input lock (SFR_INPUT_HOOK) and the menu lock
-    // (SFR_MENU_HOOK).
     uint32_t input_stack_pointer = 0;
+    // Whether anything wants to see every entry: the entry diagnostics, a
+    // reach log, an audit. Until a thread sets it from what applies, every
+    // entry takes the full path.
+    bool watched = true;
+    // A guest attached by a slow access, to detach at its next entry.
+    bool detach_at_entry = false;
+    uint16_t unused = 0;
+    // The menu lock's stack pointer (SFR_MENU_HOOK): HookScope releases it,
+    // entries inside the hook need not see it.
     uint32_t menu_stack_pointer = 0;
     // Hooks this thread is inside (HookScope): the outermost one's return
     // gives back what its entry took.
     uint32_t hook_depth = 0;
+    // A guest running beside the permit rather than holding it.
+    bool parallel = false;
     // The graphics lock kept from one graphics hook to the next
     // (SFR_GRAPHICS_LOCK_DEFER, diagnostic_main.cpp's graphics_lock_defer):
     // held outside every hook until the thread reaches anything that may
     // wait or take another lock. graphics_keep: this thread may keep it.
-    // In the padding after hook_depth, so the fields the generated code
-    // reads keep their offsets.
     bool graphics_kept = false;
     bool graphics_keep = false;
+    // One test instead of one for each field: this runs at every guest
+    // function entry, millions of times a second.
+    bool needs_full_entry() const {
+        uint64_t words[2];
+        std::memcpy(words, &hook_stack_pointer, sizeof words);
+        return (words[0] | words[1]) != 0;
+    }
 };
-static_assert(sizeof(GuestEntryState) == 48, "GuestEntryState grew: check the generated code's offsets");
+static_assert(offsetof(GuestEntryState, input_stack_pointer) == offsetof(GuestEntryState, hook_stack_pointer) + 8 &&
+              offsetof(GuestEntryState, menu_stack_pointer) == offsetof(GuestEntryState, hook_stack_pointer) + 16,
+              "needs_full_entry reads the sixteen bytes from hook_stack_pointer");
 
 // A function entry and its scalar stores repeatedly consult both records.
 // One TLS object lets ARM64 keep a single resolved address across those

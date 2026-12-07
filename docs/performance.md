@@ -3161,3 +3161,35 @@ upload ring and render queue writes (`record_ms`), and the vertex memo's
 own cache misses. The frame metrics' clock reads are about a tenth of the
 main thread with `SFR_FRAME_METRICS=1`, so a log taken with Frame timing on
 makes drawing look dearer than it is in normal play.
+
+## 2026-12-07: one test at each function entry
+
+The generated functions were compared with those of PR #467's core, which
+costs less per race frame. A hot function's source (`sub_82533B90`) is the
+same there except for `sfr::enter_function`; loops also lack our checkpoints,
+and calls skip the `sub_` to `__imp__sub_` jump. The main thread of a race
+runs beside the permit, so its entries took the branch marked unlikely, which
+the compiler had put past the end of every function, and tested seven fields
+there one by one.
+
+`GuestEntryState` now keeps the fields an entry must look at in sixteen bytes
+that are all zero for an ordinary entry, tested at once on the straight path,
+and an entry stores its address but no longer its name. The Windows game
+program is 1.2 MB smaller.
+
+Dolphin Resort Time Attack, D3D12, 1280x720, two 60 s samples of each build,
+interleaved, share of wall time on the main thread:
+
+| | before | after |
+| --- | --- | --- |
+| generated code | 9.8 / 8.8% | 9.0 / 9.1% |
+| generated code / the program's other code | 0.90 / 0.95 | 0.85 / 0.84 |
+
+The thread's total CPU time varies more between two runs of one build than
+between the builds. The ratio, which the processor's clock does not move,
+suggests about 9% less time in generated code, some 0.1 ms a frame. Most of
+the difference to the other core is therefore elsewhere.
+
+Race digests (Free Race, three runs before, two after, `SFR_PARALLEL_WORKER=0`):
+every racer's position agrees bit for bit up to about step 1230, where runs of
+the old build part from each other too.
