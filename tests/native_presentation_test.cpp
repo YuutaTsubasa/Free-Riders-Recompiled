@@ -792,6 +792,17 @@ void rectangle_clear_preserves_outside_pixels() {
         require(pixels[offset] == expected && pixels[offset + 1] == expected && pixels[offset + 2] == expected && pixels[offset + 3] == 255,
                 "rectangle clear changes only pixels inside the rectangle");
     }
+    // More rectangles than one queue slot holds: every other pixel.
+    std::vector<plume::RenderRect> many;
+    for (int32_t y = 0; y < 6; ++y) for (int32_t x = y % 2; x < 8; x += 2) many.emplace_back(x, y, x + 1, y + 1);
+    clear.color_value = {0, 0, 0, 1};
+    presentation.clear(clear);
+    clear.color_value = {1, 1, 1, 1};
+    presentation.clear(clear, many);
+    const auto checks = presentation.readback_color();
+    for (uint32_t y = 0; y < 6; ++y) for (uint32_t x = 0; x < 8; ++x)
+        require(checks[(static_cast<std::size_t>(y) * 8 + x) * 4] == ((x + y) % 2 ? 0 : 255),
+                "a clear of many rectangles reaches all of them and nothing else");
 }
 
 void scaled_clear_boundaries_and_loading_area() {
