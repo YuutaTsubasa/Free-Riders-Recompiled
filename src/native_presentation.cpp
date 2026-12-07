@@ -317,6 +317,10 @@ struct NativePresentation::Impl {
         // first framebuffer's textures may be among the spares.
         std::vector<std::unique_ptr<plume::RenderTexture>> spare_color, spare_depth;
         std::unique_ptr<plume::RenderFramebuffer> framebuffer;
+        // What framebuffer holds, fixed at creation: the recording side's
+        // first use reads these, as color and depth may be swapped by then.
+        plume::RenderTexture* first_color = nullptr;
+        plume::RenderTexture* first_depth = nullptr;
         std::map<std::pair<const plume::RenderTexture*, const plume::RenderTexture*>,
                  std::unique_ptr<plume::RenderFramebuffer>> framebuffers;
         // Recording side: the framebuffer of what is attached now.
@@ -432,8 +436,8 @@ struct NativePresentation::Impl {
         if (next) {
             if (!next->prepared) {
                 const std::array<plume::RenderTextureBarrier, 2> barriers{
-                    plume::RenderTextureBarrier(next->color.get(), plume::RenderTextureLayout::COLOR_WRITE),
-                    plume::RenderTextureBarrier(next->depth.get(), plume::RenderTextureLayout::DEPTH_WRITE)};
+                    plume::RenderTextureBarrier(next->first_color, plume::RenderTextureLayout::COLOR_WRITE),
+                    plume::RenderTextureBarrier(next->first_depth, plume::RenderTextureLayout::DEPTH_WRITE)};
                 command_list->barriers(plume::RenderBarrierStage::GRAPHICS, barriers.data(), uint32_t(barriers.size()));
                 next->recording_framebuffer = next->framebuffer.get();
                 command_list->setFramebuffer(next->recording_framebuffer);
@@ -2131,6 +2135,8 @@ void NativePresentation::set_target(uint64_t key, uint32_t surface_width, uint32
         made->depth = device.createTexture(
             plume::RenderTextureDesc::DepthTarget(made->width, made->height, impl_->graphics->depth_format()));
         if (!made->color || !made->depth) throw std::runtime_error("render surface texture creation failed");
+        made->first_color = made->color.get();
+        made->first_depth = made->depth.get();
         const plume::RenderTexture* attachment = made->color.get();
         made->framebuffer = device.createFramebuffer(plume::RenderFramebufferDesc(&attachment, 1, made->depth.get()));
         if (!made->framebuffer) throw std::runtime_error("render surface framebuffer creation failed");
