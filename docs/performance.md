@@ -3216,6 +3216,6 @@ That is about 0.1 ms a frame, less than two runs of one build differ by. The
 other backends were not timed.
 
 Screenshots of the same race: in-race frames of the two builds are identical
-where the runs are in step. Both builds now and then show a single frame with
+where the runs are in step. Each build also gave one captured frame with
 the camera much too close to the racer (before: present 23100 of one run;
 after: present 24000 of one run), so that is not from this change.
