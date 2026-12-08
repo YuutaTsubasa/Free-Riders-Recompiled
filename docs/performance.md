@@ -3219,3 +3219,34 @@ Screenshots of the same race: in-race frames of the two builds are identical
 where the runs are in step. Each build also gave one captured frame with
 the camera much too close to the racer (before: present 23100 of one run;
 after: present 24000 of one run), so that is not from this change.
+
+## 2026-12-08: the race camera no longer runs a step ahead
+
+The frames with the camera too close to the racer (above) come from two
+threads. The collision batch (`823B5D40`) moves the racers while the main
+thread updates the cameras (`824B1788`), which follow the player's position.
+Normally the camera gets there first and sees the position from before the
+step. When the host stopped the main thread for a few tenths of a millisecond
+on the way, the racer had already moved: the camera stood one step (0.85 m)
+closer for one frame and did not move in the next.
+
+Now the batch starts when the cameras are updated (at the latest when the
+frame's drawing or the next race step begins, and never more than 20 ms
+later), and the racers' drawing waits for the batch.
+`SFR_BATCH_WAITS_CAMERA=0` turns both off.
+
+Dolphin Resort Time Attack, D3D12, `SFR_TEST_CAMERA_TRACE=1` and
+`scripts/camera_steps.py`:
+
+| | frames a step ahead, of about 9,950 |
+| --- | --- |
+| before (three traced runs) | 23 / 10 / 22 |
+| same program, off (two runs) | 2 / 8 |
+| same program, on (two runs) | 0 / 0 |
+
+The final build gave 0 in one more run.
+
+The main thread now often waits for the batch before it draws the racers, and
+runs its jobs meanwhile. Drawn frames averaged about 3.7 and 4.9 ms with the
+change and 4.7 and 3.5 ms without: runs differ by more than the change costs.
+Not measured on a phone.

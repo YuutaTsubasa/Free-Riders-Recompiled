@@ -261,6 +261,11 @@ inline constexpr TestOption table[] = {
      {"For testing: Off turns off the fix for racers flying out of the course at the Fly board.",
       "測試用：關閉後會停用「選手在飛行板（Fly）處飛出賽道」的修正。"},
      off, "#153"},
+    {"SFR_BATCH_WAITS_CAMERA", TestGroup::gameplay, test_platform::all,
+     {"Racers move after the camera", "鏡頭更新後才移動選手"},
+     {"For testing: Off turns off the fix for single frames with the camera too close to the racer.",
+      "測試用：關閉後會停用「偶爾有一格鏡頭離選手太近」的修正。"},
+     off, ""},
     {"SFR_RACE_STEP_RATE", TestGroup::gameplay, test_platform::all,
      {"Race step rate", "比賽步進頻率"},
      {"For testing: runs races at this many steps and frames a second instead of 60, so a screen faster than 60 Hz "
