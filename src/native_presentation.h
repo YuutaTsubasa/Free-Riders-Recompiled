@@ -129,6 +129,11 @@ public:
     // display_aspect > 0 shows the part in a centered area of that shape (ultrawide
     // windows keep 16:9 content 16:9) instead of filling the framebuffer's shape.
     void present(uint32_t area_width = 0, uint32_t area_height = 0, float display_aspect = 0.0f);
+    // The render thread submits and shows a present while the caller goes on
+    // (SFR_PRESENT_THREAD). This waits until it has: needed before anything
+    // that counts on the last present being in the GPU's queue, such as
+    // NativeGraphics::wait_idle.
+    void wait_for_present();
     // While set, a frame that does not fill the window is shown in its bottom
     // right corner instead of centered: the plain race loading screen (Issue
     // #365) is black but for Now Loading, which then sits in the window's

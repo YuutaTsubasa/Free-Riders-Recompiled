@@ -1264,7 +1264,10 @@ void synchronize_resource_memory(PPCContext& ctx) {
         ctx.r27.u32, ctx.r20.u32, ctx.r21.u32, ctx.r22.u32, ctx.r23.u32, ctx.r24.u32,
         ctx.r25.u32, active_memory->load<uint32_t>(stack + 284)};
     synchronize_resource_memory(*active_memory, *physical_memory, request,
-                                [] { native_graphics->wait_idle([] { return execution->stopped(); }); });
+                                [] {
+                                    active_guest_graphics->presentation().wait_for_present();
+                                    native_graphics->wait_idle([] { return execution->stopped(); });
+                                });
     execution_permit->checkpoint(false);
     // Virtual physical views: 0xE0000000 maps physical + 0x1000, the others mask.
     const uint32_t physical_address = request.address >= 0xE0000000u ? request.address - 0xE0000000u + 0x1000u
