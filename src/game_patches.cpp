@@ -717,18 +717,21 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
                   << " timeouts=" << late_count << '\n';
 }
 
-// The batch moves the racers, and the scene cameras' update (824B1788, main
-// thread, soon after the batch starts) follows the player's position.
-// Normally the main thread gets there first and the camera sees the position
-// from before this step (so it should be on the console, whose batch is
-// slower; not measured). Here the host sometimes stops the main thread on the way for a few
-// tenths of a millisecond: the camera then saw the new position, stood a
-// whole step too close to the racer for one frame and did not move in the
-// next (2 to 23 times in a Dolphin Resort Time Attack on a PC). So the batch
-// starts once the cameras are updated, at the latest when the frame's drawing
-// or the next race step begins, and never waits longer than 20 ms. The
-// racers' drawing waits for the batch in turn, or they would be drawn a step
-// behind. SFR_BATCH_WAITS_CAMERA=0 turns both off.
+// The batch's jobs move the racers (822AB150, argument racer+0x60), and the
+// scene cameras' update (824B1788, main thread, soon after the batch starts)
+// follows the player's position. Normally the main thread gets there first
+// and the camera sees the position from before this step (so it should be on
+// the console, whose batch is slower; not measured). Here the host sometimes
+// stops the main thread on the way for a few tenths of a millisecond: the
+// camera then saw the new position, stood a whole step too close to the racer
+// for one frame and did not move in the next (2 to 23 times in a Dolphin
+// Resort Time Attack on a PC). So the jobs of the racers a camera follows
+// start once the cameras are updated, at the latest when the frame's drawing
+// or the next race step begins, and never wait longer than 20 ms; the other
+// jobs run meanwhile. The racers' drawing waits for those jobs, or the racer
+// would be drawn a step behind the camera. Holding the whole batch back and
+// drawing after all of it cost the Thor 1 ms a frame, and 4 ms with the
+// workers on a busy core. SFR_BATCH_WAITS_CAMERA=0 turns it off.
 bool batch_waits_camera() {
     static const bool on=[]{ const char* t=std::getenv("SFR_BATCH_WAITS_CAMERA"); return !t || *t!='0'; }();
     return on;
@@ -737,8 +740,17 @@ struct CameraGate {
     std::mutex mutex;
     std::condition_variable changed;
     std::atomic<bool> closed{false};
+    std::atomic<uint32_t> moving{0};  // followed racers' jobs taken and not finished
+    std::atomic<uint32_t> taken{0};   // of this step's batch
+    uint32_t expected=0;              // main thread: those of the step before
 };
 CameraGate camera_gate;
+bool racers_drawn=true;  // main thread: this step's first racer drawing has begun
+void close_camera_gate() {
+    camera_gate.expected=camera_gate.taken.exchange(0);  // that batch has finished
+    racers_drawn=false;
+    camera_gate.closed.store(true,std::memory_order_release);
+}
 void open_camera_gate() {
     if(!camera_gate.closed.load(std::memory_order_acquire) || sfr::current_guest_thread_id()!=1) return;
     { std::lock_guard lock(camera_gate.mutex); camera_gate.closed.store(false,std::memory_order_release); }
@@ -755,6 +767,39 @@ void wait_for_camera() {
     static std::atomic<uint32_t> timeouts{0};
     if(!opened && timeouts++<8) std::cerr << "GAME_PATCH batch_waits_camera timeouts=" << timeouts << '\n';
 }
+// A racer some camera follows: the first one, or one that no computer
+// controls (as in race_track below).
+bool camera_follows(uint32_t racer) {
+    auto& memory=*sfr::active_memory;
+    if(!racer || !memory.readable(racer,0xC98)) return false;
+    const uint32_t team=memory.readable(0x83E52FDC,4)?memory.load<uint32_t>(0x83E52FDC):0;
+    const uint32_t list=team && memory.readable(team+36,4)?memory.load<uint32_t>(team+36):0;
+    if(list && memory.readable(list,4) && memory.load<uint32_t>(list)==racer) return true;
+    const uint32_t controller=memory.load<uint32_t>(racer+0xC94);
+    return !(controller && memory.readable(controller,4) && memory.load<uint32_t>(controller)==0x821A1EF0u &&
+             memory.load<uint32_t>(racer+0x74)==1);
+}
+// Before the racers are drawn: wait for the followed racers' jobs. If one has
+// not even been taken yet (rare), finish the batch first, helping with its jobs.
+void wait_for_followed_racers(PPCContext& __restrict ctx, uint8_t* base) {
+    if(!batch_waits_camera() || racers_drawn || sfr::current_guest_thread_id()!=1) return;
+    racers_drawn=true;
+    open_camera_gate();
+    static uint32_t draws=0,waited=0,whole=0;
+    if(camera_gate.taken.load()<camera_gate.expected) {
+        ++whole;
+        wait_for_collision_batch(ctx,base);
+    } else if(camera_gate.moving.load()) {
+        ++waited;
+        sfr::traced_host_wait([](void*) {
+            std::unique_lock lock(camera_gate.mutex);
+            camera_gate.changed.wait_for(lock,std::chrono::milliseconds(20),[]{ return camera_gate.moving.load()==0; });
+        },nullptr,"followed_racers",1000000);
+    }
+    if(++draws%2048==0)
+        std::cerr << "GAME_PATCH followed_racers draws=" << draws << " waited=" << waited << " whole_batch=" << whole << '
+';
+}
 }
 
 PPC_FUNC_IMPL(__imp__sub_824B1788);
@@ -762,6 +807,26 @@ SFR_CONCURRENT_HOOK(sub_824B1788) {
     sfr::enter_function(ctx,"sub_824B1788",0x824B1788);
     __imp__sub_824B1788(ctx,base);
     open_camera_gate();
+}
+
+// A racer's job in the collision batch.
+PPC_FUNC_IMPL(__imp__sub_822AB150);
+SFR_CONCURRENT_HOOK(sub_822AB150) {
+    sfr::enter_function(ctx,"sub_822AB150",0x822AB150);
+    if(!batch_waits_camera() || !camera_follows(ctx.r5.u32-0x60)) {
+        __imp__sub_822AB150(ctx,base);
+        return;
+    }
+    camera_gate.moving.fetch_add(1);
+    camera_gate.taken.fetch_add(1);
+    struct Moved {
+        ~Moved() {
+            { std::lock_guard lock(camera_gate.mutex); camera_gate.moving.fetch_sub(1); }
+            camera_gate.changed.notify_all();
+        }
+    } moved;
+    wait_for_camera();
+    __imp__sub_822AB150(ctx,base);
 }
 
 // A task's drawing (method 12).
@@ -776,13 +841,13 @@ SFR_CONCURRENT_HOOK(sub_822980C8) {
 PPC_FUNC_IMPL(__imp__sub_822802C8);
 SFR_CONCURRENT_HOOK(sub_822802C8) {
     sfr::enter_function(ctx,"sub_822802C8",0x822802C8);
-    if(batch_waits_camera()) wait_for_collision_batch(ctx,base);
+    wait_for_followed_racers(ctx,base);
     __imp__sub_822802C8(ctx,base);
 }
 PPC_FUNC_IMPL(__imp__sub_8227EEE8);
 SFR_CONCURRENT_HOOK(sub_8227EEE8) {
     sfr::enter_function(ctx,"sub_8227EEE8",0x8227EEE8);
-    if(batch_waits_camera()) wait_for_collision_batch(ctx,base);
+    wait_for_followed_racers(ctx,base);
     __imp__sub_8227EEE8(ctx,base);
 }
 
@@ -792,7 +857,7 @@ SFR_CONCURRENT_HOOK(sub_823B6D40) {
     collision_wait_reached=false;
     __imp__sub_823B6D40(ctx,base);
     if(collision_wait_reached && step_waits_collision() && sfr::current_guest_thread_id()==1) {
-        if(batch_waits_camera()) camera_gate.closed.store(true,std::memory_order_release);
+        if(batch_waits_camera()) close_camera_gate();
         collision_batch_due();
     }
     collision_wait_reached=false;
@@ -801,7 +866,6 @@ SFR_CONCURRENT_HOOK(sub_823B6D40) {
 PPC_FUNC_IMPL(__imp__sub_823B5D40);
 SFR_CONCURRENT_HOOK(sub_823B5D40) {
     sfr::enter_function(ctx,"sub_823B5D40",0x823B5D40);
-    wait_for_camera();
     sfr::JobLifetime::Lease batch(job_lifetime,sfr::JobLifetime::Kind::batch);
     acquire_lifetime(batch);
     collision_batch_running();
