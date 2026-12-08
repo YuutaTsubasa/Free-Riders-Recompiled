@@ -729,9 +729,9 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
 // start once the cameras are updated, at the latest when the frame's drawing
 // or the next race step begins, and never wait longer than 20 ms; the other
 // jobs run meanwhile. The racers' drawing waits for those jobs, or the racer
-// would be drawn a step behind the camera. Holding the whole batch back and
-// drawing after all of it cost the Thor 1 ms a frame, and 4 ms with the
-// workers on a busy core. SFR_BATCH_WAITS_CAMERA=0 turns it off.
+// would be drawn a step behind. Holding the whole batch back instead cost the
+// Thor about 4 ms a frame when the workers share a core with the render thread
+// (docs/performance.md). SFR_BATCH_WAITS_CAMERA=0 turns it off.
 bool batch_waits_camera() {
     static const bool on=[]{ const char* t=std::getenv("SFR_BATCH_WAITS_CAMERA"); return !t || *t!='0'; }();
     return on;

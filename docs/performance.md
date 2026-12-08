@@ -3230,10 +3230,10 @@ step. When the host stopped the main thread for a few tenths of a millisecond
 on the way, the racer had already moved: the camera stood one step (0.85 m)
 closer for one frame and did not move in the next.
 
-Now the batch starts when the cameras are updated (at the latest when the
-frame's drawing or the next race step begins, and never more than 20 ms
-later), and the racers' drawing waits for the batch.
-`SFR_BATCH_WAITS_CAMERA=0` turns both off.
+The first fix started the batch when the cameras were updated (at the latest
+when the frame's drawing or the next race step began, and never more than
+20 ms later), and the racers' drawing waited for the batch. The next section
+replaces it. `SFR_BATCH_WAITS_CAMERA=0` turns either off.
 
 Dolphin Resort Time Attack, D3D12, `SFR_TEST_CAMERA_TRACE=1` and
 `scripts/camera_steps.py`:
@@ -3249,4 +3249,22 @@ The final build gave 0 in one more run.
 The main thread now often waits for the batch before it draws the racers, and
 runs its jobs meanwhile. Drawn frames averaged about 3.7 and 4.9 ms with the
 change and 4.7 and 3.5 ms without: runs differ by more than the change costs.
-Not measured on a phone.
+The phone measurements are in the next section.
+
+## 2026-12-08: only the followed racer waits for the camera
+
+On the Thor the fix above was slow when the workers share a core with the
+render thread (`SFR_TEST_WORKER_CPUS=7`, `SFR_TEST_RENDER_CPUS=7`): the whole
+batch started late, and the main thread waited for all of it.
+
+Each racer is moved by one job of the batch (`822AB150`). Now only the jobs of
+the racers a camera follows (the first racer, and every racer no computer
+controls) wait for the cameras; the other racers' and the rings' jobs run
+meanwhile. The racers' drawing waits for those jobs only. If one has not been
+taken by then, the main thread finishes the batch first.
+
+Dolphin Resort Time Attack, D3D12, two traced runs: 0 and 0 frames a step
+ahead, of about 9,950. The drawing waited for a running job at most once a
+run, and for the batch 15 times in the first run and never in the next two
+(of 8,192 drawn frames). Seven captured race frames are identical to those of
+the first fix.
