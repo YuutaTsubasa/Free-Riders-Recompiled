@@ -299,6 +299,28 @@ void report(uint32_t race_frames) {
 }
 }
 
+// SFR_TEST_CAMERA_TRACE=1 (testing): after each race frame, the first scene
+// camera's eye and the first racer's position. A frame whose eye moves two
+// steps and the next none is one where the camera saw the racer already moved
+// (SFR_BATCH_WAITS_CAMERA in game_patches.cpp; scripts/camera_steps.py).
+namespace camera_trace {
+bool enabled() {
+    static const bool on = [] { const char* t = std::getenv("SFR_TEST_CAMERA_TRACE"); return t && *t == '1'; }();
+    return on;
+}
+void frame(uint32_t race_frames) {
+    auto& memory = *sfr::active_memory;
+    const auto word = [&](uint32_t address) { return memory.readable(address, 4) ? memory.load<uint32_t>(address) : 0u; };
+    const auto real = [&](uint32_t address) { const uint32_t w = word(address); float f; std::memcpy(&f, &w, 4); return f; };
+    const uint32_t scene = word(0x83E516A0), cameras = scene ? word(scene + 116) : 0, list = cameras ? word(cameras + 8) : 0;
+    const uint32_t camera = list ? word(list) : 0, team = word(0x83E52FDC), first = team ? word(team + 36) : 0;
+    const uint32_t racer = first ? word(first) : 0;
+    if (!camera || !racer) return;
+    std::fprintf(stderr, "CAMERA_FRAME %u eye=%.3f,%.3f,%.3f racer=%.3f,%.3f,%.3f\n", race_frames, real(camera + 432),
+                 real(camera + 436), real(camera + 440), real(racer + 0x120), real(racer + 0x124), real(racer + 0x128));
+}
+}
+
 PPC_FUNC_IMPL(__imp__sub_824A00C8);
 PPC_FUNC(sub_8234FC18);
 PPC_FUNC(sub_8249F048);
@@ -321,6 +343,10 @@ SFR_CONCURRENT_HOOK(sub_824A00C8) {
     const bool watching = race_frame && watch::enabled(race_frames);
     const bool timing = race_frame && task_times::enabled();
     const bool drawn_frame = !race_frame || !sfr::race_frameskip_enabled() || sfr::race_frame_drawn();
+    struct CameraTrace {
+        bool on;
+        ~CameraTrace() { if (on) camera_trace::frame(race_frames); }
+    } camera_trace_at_end{race_frame && camera_trace::enabled()};
     const uint64_t manager_start = timing ? task_times::now() : 0;
     struct ManagerClock {
         bool on; bool drawn; uint64_t start;
