@@ -10,12 +10,10 @@ docs/performance.md, "Compiler options for the Android game library".
 
 ## This profile
 
-- Source: commit 0ec510c (main at a64f2da, after v0.10.35's changes, plus
-  the SFR_PGO changes), the
-  release's generated code (`out/recomp-midasm/diagnostic`, the default
-  `SFR_REGISTER_LOCALS`, loop-head checkpoints on), NDK 29
-  (clang 20, r547379), API 29, Release.
-- Collected on the AYN Thor (Snapdragon 8 Gen 2), 2026-10-26, three runs of
+- Source: commit 3f45b78 (0.10.79: after PR #469 changed the entry of every
+  generated function, which left 6,354 functions without the old profile),
+  the release's generated code, NDK 29 (clang 20, r547379), API 29, Release.
+- Collected on the AYN Thor (Snapdragon 8 Gen 2), 2026-12-08, three runs of
   the instrumented APK, all cores, through the boot, the launcher and the
   menus each time:
   1. Dolphin Resort, Free Race standard, pushing off every 1.2 s, to present
@@ -23,7 +21,7 @@ docs/performance.md, "Compiler options for the Android game library".
   2. Metropolis Speedway, the same;
   3. the title left idle to present 9,000 with movies on (the attract movie
      plays at ~6,200).
-- `llvm-profdata merge --sparse` of the three `.profraw` files: 2.6 MB,
+- `llvm-profdata merge --sparse` of the three `.profraw` files: 2.4 MB,
   0.5 MB gzipped.
 
 ## When to collect it again
