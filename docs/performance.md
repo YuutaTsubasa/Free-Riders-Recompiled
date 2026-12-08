@@ -3260,11 +3260,31 @@ batch started late, and the main thread waited for all of it.
 Each racer is moved by one job of the batch (`822AB150`). Now only the jobs of
 the racers a camera follows (the first racer, and every racer no computer
 controls) wait for the cameras; the other racers' and the rings' jobs run
-meanwhile. The racers' drawing waits for those jobs only. If one has not been
-taken by then, the main thread finishes the batch first.
+meanwhile. The batch queues those jobs before its other ones, and the racers'
+drawing waits for them only, taking other jobs of the batch meanwhile.
 
-Dolphin Resort Time Attack, D3D12, two traced runs: 0 and 0 frames a step
-ahead, of about 9,950. The drawing waited for a running job at most once a
-run, and for the batch 15 times in the first run and never in the next two
-(of 8,192 drawn frames). Seven captured race frames are identical to those of
-the first fix.
+The order in the queue matters: without it the followed racer's job was still
+waiting behind some 350 others at almost every drawing in the Thor's shared
+core case, and the main thread finished the batch each time (18.20 ms).
+
+AYN Thor, Dolphin Resort Time Attack, one program with the fix on and off
+(mean drawn frame, skipped of 9,600, race speed):
+
+| | on | off |
+| --- | --- | --- |
+| first fix, shared core | 18.44 ms, 2873, 0.978 | 14.67 ms, 244, 0.999 |
+| this fix, shared core | 16.46 ms, 454, 0.999 | 15.52 ms, 214, 0.999 |
+| again | 14.98 ms, 219, 0.999 | 14.51 ms, 166, 0.999 |
+| 0.10.78, shared core | | 15.90 ms, 458, 0.999 |
+| this fix, normal | 12.91 ms, 25, 0.999 | 11.64 ms, 26, 0.999 |
+| 0.10.78, normal | | 12.84 ms, 33, 0.999 |
+
+The drawing waited in nearly every frame of the shared core case, 1.6 ms on
+average, and in 200 of 8,192 drawn frames of the normal case, 42 ms in all: the
+rest of the normal case's difference is not from waiting. A traced run had 0
+frames a step ahead, of 9,867.
+
+Windows, D3D12, two traced runs: 0 and 0 frames a step ahead, of about 9,950.
+The drawing waited 27 times at most in a run, 3 ms in all. Seven captured race
+frames are identical to those of the first fix, and the race data agrees to
+the end (`scripts/race_digest_compare.py`).

@@ -732,8 +732,9 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base, bool on
 // camera then saw the new position, stood a whole step too close to the racer
 // for one frame and did not move in the next (2 to 23 times in a Dolphin
 // Resort Time Attack on a PC). So the jobs of the racers a camera follows
-// start once the cameras are updated, at the latest when the frame's drawing
-// or the next race step begins, and never wait longer than 20 ms; the other
+// start once the cameras are updated, at the latest when the frame's drawing,
+// the next race step or a deletion of actors begins, and never wait longer
+// than 20 ms; the other
 // jobs run meanwhile. They are queued before the batch's other jobs (about 350
 // in a race), and the racers' drawing waits for them, or the racer would be
 // drawn a step behind. Holding the whole batch back instead cost the
@@ -998,6 +999,8 @@ SFR_CONCURRENT_HOOK(sub_8249FD50) {
         __imp__sub_8249FD50(ctx,base);
         return;
     }
+    // A running job may be waiting for the cameras, and this thread for it.
+    open_camera_gate();
     sfr::JobLifetime::Lease deletion(job_lifetime,sfr::JobLifetime::Kind::deletion);
     acquire_lifetime(deletion);
     // Keep admission closed through derived destructors and the original
