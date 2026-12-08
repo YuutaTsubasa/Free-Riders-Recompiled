@@ -154,11 +154,11 @@ public:
     // caller goes on. body is copied into a queue slot, so it must be
     // trivially copyable and capture values, never references to the caller's
     // locals; it is called as body(list, generation) with the list_generation
-    // the caller saw. Everything else that touches the command list (record,
-    // clear, present, flush, ...) first waits for the queue to empty, so the
-    // commands still land in the order they were asked for. SFR_RENDER_THREAD=0
-    // runs them on the calling thread, straight away; unset, that is also what
-    // every backend but D3D12 does, except on Android (SFR_RENDER_THREAD=1 forces the thread).
+    // the caller saw. Clears are queued the same way. Everything else that
+    // touches the command list (record, present, flush, ...) first waits for
+    // the queue to empty, so the commands still land in the order they were
+    // asked for. SFR_RENDER_THREAD=0
+    // runs them on the calling thread, straight away.
     static constexpr size_t record_payload_bytes = 256;
     template <class Body>
     void record_async(const Body& body) {

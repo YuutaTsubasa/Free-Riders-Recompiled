@@ -317,6 +317,10 @@ struct NativePresentation::Impl {
         // first framebuffer's textures may be among the spares.
         std::vector<std::unique_ptr<plume::RenderTexture>> spare_color, spare_depth;
         std::unique_ptr<plume::RenderFramebuffer> framebuffer;
+        // What framebuffer holds, fixed at creation: the recording side's
+        // first use reads these, as color and depth may be swapped by then.
+        plume::RenderTexture* first_color = nullptr;
+        plume::RenderTexture* first_depth = nullptr;
         std::map<std::pair<const plume::RenderTexture*, const plume::RenderTexture*>,
                  std::unique_ptr<plume::RenderFramebuffer>> framebuffers;
         // Recording side: the framebuffer of what is attached now.
@@ -363,17 +367,35 @@ struct NativePresentation::Impl {
         deferred_clear.reset();
         SurfaceTarget* const current = target;
         target = nullptr;
-        drain();
-        ensure_open();
-        bind(nullptr);
-        apply_raster();
-        if (clear.color) {
-            const auto& c = clear.color_value;
-            command_list->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]), nullptr, 0);
-        }
-        if (clear.depth || clear.stencil)
-            command_list->clearDepthStencil(clear.depth, clear.stencil, clear.depth_value, clear.stencil_value, nullptr, 0);
+        enqueue_clear(clear, {});
         target = current;
+    }
+    // Asking side: a clear of the current target, queued in order like a
+    // draw, so the title's thread does not wait for the draws before it.
+    // No rectangles: all of the target.
+    void enqueue_clear(const NativeClear& clear, std::span<const plume::RenderRect> rectangles) {
+        struct Clear {
+            NativeClear clear;
+            uint32_t count = 0;
+            std::array<plume::RenderRect, 12> rectangles;
+            void operator()(plume::RenderCommandList& list, uint64_t) const {
+                const auto* const rects = count ? rectangles.data() : nullptr;
+                if (clear.color) {
+                    const auto& c = clear.color_value;
+                    list.clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]), rects, count);
+                }
+                if (clear.depth || clear.stencil)
+                    list.clearDepthStencil(clear.depth, clear.stencil, clear.depth_value, clear.stencil_value, rects, count);
+            }
+        };
+        do {  // more rectangles than a queue slot holds take several
+            Clear body{};
+            body.clear = clear;
+            body.count = uint32_t((std::min)(rectangles.size(), body.rectangles.size()));
+            std::copy_n(rectangles.begin(), body.count, body.rectangles.begin());
+            rectangles = rectangles.subspan(body.count);
+            enqueue_body(body);
+        } while (!rectangles.empty());
     }
     void prepare_write() {
         if (non_writing || !target || !target->reading) return;
@@ -396,6 +418,8 @@ struct NativePresentation::Impl {
         enqueue_body(writable);
     }
     template <class Body> void enqueue_body(const Body& body) {
+        static_assert(std::is_trivially_copyable_v<Body> && sizeof(Body) <= NativePresentation::record_payload_bytes &&
+                      alignof(Body) <= 16, "copied into a fixed-size queue slot");
         enqueue([](const void* payload, plume::RenderCommandList& list, uint64_t generation) {
             (*static_cast<const Body*>(payload))(list, generation);
         }, &body, sizeof(Body));
@@ -412,8 +436,8 @@ struct NativePresentation::Impl {
         if (next) {
             if (!next->prepared) {
                 const std::array<plume::RenderTextureBarrier, 2> barriers{
-                    plume::RenderTextureBarrier(next->color.get(), plume::RenderTextureLayout::COLOR_WRITE),
-                    plume::RenderTextureBarrier(next->depth.get(), plume::RenderTextureLayout::DEPTH_WRITE)};
+                    plume::RenderTextureBarrier(next->first_color, plume::RenderTextureLayout::COLOR_WRITE),
+                    plume::RenderTextureBarrier(next->first_depth, plume::RenderTextureLayout::DEPTH_WRITE)};
                 command_list->barriers(plume::RenderBarrierStage::GRAPHICS, barriers.data(), uint32_t(barriers.size()));
                 next->recording_framebuffer = next->framebuffer.get();
                 command_list->setFramebuffer(next->recording_framebuffer);
@@ -2000,7 +2024,6 @@ void NativePresentation::clear(const NativeClear& clear, std::span<const plume::
         impl_->emit_deferred_clear();
     }
 
-    impl_->drain();
     std::vector<plume::RenderRect> scaled;
     if (!rectangles.empty()) {
         scaled.reserve(rectangles.size());
@@ -2021,17 +2044,7 @@ void NativePresentation::clear(const NativeClear& clear, std::span<const plume::
     impl_->write_replaces = replaces;
     impl_->prepare_write();
     impl_->write_replaces = 0;
-    impl_->drain();
-    impl_->ensure_open();
-    impl_->bind(impl_->target);
-    impl_->apply_raster();
-    if (effective.color) {
-        const auto& c = effective.color_value;
-        impl_->command_list->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]), rectangles.data(), static_cast<uint32_t>(rectangles.size()));
-    }
-    if (effective.depth || effective.stencil)
-        impl_->command_list->clearDepthStencil(effective.depth, effective.stencil, effective.depth_value, effective.stencil_value,
-                                                rectangles.data(), static_cast<uint32_t>(rectangles.size()));
+    impl_->enqueue_clear(effective, rectangles);
 }
 
 void NativePresentation::record_async_raw(RecordFunction function, const void* payload, size_t bytes) {
@@ -2122,6 +2135,8 @@ void NativePresentation::set_target(uint64_t key, uint32_t surface_width, uint32
         made->depth = device.createTexture(
             plume::RenderTextureDesc::DepthTarget(made->width, made->height, impl_->graphics->depth_format()));
         if (!made->color || !made->depth) throw std::runtime_error("render surface texture creation failed");
+        made->first_color = made->color.get();
+        made->first_depth = made->depth.get();
         const plume::RenderTexture* attachment = made->color.get();
         made->framebuffer = device.createFramebuffer(plume::RenderFramebufferDesc(&attachment, 1, made->depth.get()));
         if (!made->framebuffer) throw std::runtime_error("render surface framebuffer creation failed");

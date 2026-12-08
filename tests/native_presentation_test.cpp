@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstddef>
@@ -792,6 +793,65 @@ void rectangle_clear_preserves_outside_pixels() {
         require(pixels[offset] == expected && pixels[offset + 1] == expected && pixels[offset + 2] == expected && pixels[offset + 3] == 255,
                 "rectangle clear changes only pixels inside the rectangle");
     }
+    // More rectangles than one queue slot holds: every other pixel.
+    std::vector<plume::RenderRect> many;
+    for (int32_t y = 0; y < 6; ++y) for (int32_t x = y % 2; x < 8; x += 2) many.emplace_back(x, y, x + 1, y + 1);
+    clear.color_value = {0, 0, 0, 1};
+    presentation.clear(clear);
+    clear.color_value = {1, 1, 1, 1};
+    presentation.clear(clear, many);
+    const auto checks = presentation.readback_color();
+    for (uint32_t y = 0; y < 6; ++y) for (uint32_t x = 0; x < 8; ++x)
+        require(checks[(static_cast<std::size_t>(y) * 8 + x) * 4] == ((x + y) % 2 ? 0 : 255),
+                "a clear of many rectangles reaches all of them and nothing else");
+}
+
+// A clear may swap a surface's texture before the render thread has reached the
+// surface's first draw: that draw must still get the texture it was asked for.
+void clear_swaps_a_surface_before_its_first_draw_is_recorded() {
+    const auto backend = sfr::selected_graphics_backend();
+    if (backend != sfr::GraphicsBackend::d3d12 && backend != sfr::GraphicsBackend::vulkan) return;
+    sfr::NativeGraphics graphics;
+    graphics.initialize();
+    sfr::NativePresentation presentation(graphics, 8, 6);
+    std::atomic<bool> go{false};
+    struct Hold {
+        std::atomic<bool>* go;
+        void operator()(plume::RenderCommandList&, uint64_t) const {
+            // Bounded: with SFR_RENDER_THREAD=0 this runs on the test's own thread.
+            for (int i = 0; i < 2000 && !go->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    presentation.record_async(Hold{&go});
+    presentation.set_target(1, 8, 6, 8, 6);
+    auto layout = plume::RenderTextureLayout::UNKNOWN;
+    struct FirstDraw {
+        plume::RenderTexture* texture;
+        plume::RenderTextureLayout* layout;
+        bool vulkan;
+        void operator()(plume::RenderCommandList&, uint64_t) const {
+            if (vulkan) *layout = static_cast<plume::VulkanTexture*>(texture)->textureLayout;
+#ifdef _WIN32
+            else *layout = static_cast<plume::D3D12Texture*>(texture)->layout;
+#endif
+        }
+    };
+    auto* const first = &presentation.target_color();
+    presentation.record_async(FirstDraw{first, &layout, backend == sfr::GraphicsBackend::vulkan});
+    presentation.mark_target_read(true, false);
+    bool swapped = false;
+    presentation.set_before_surface_write([&](const void*) {
+        swapped = presentation.replace_target_attachment(false, [](const plume::RenderTexture*) { return false; });
+    });
+    sfr::NativeClear clear{};
+    clear.color = true;
+    presentation.clear(clear);
+    const bool replaced = &presentation.target_color() != first;
+    go = true;
+    presentation.flush();
+    presentation.set_before_surface_write({});
+    require(swapped && replaced, "the clear swaps the surface's texture");
+    require(layout == plume::RenderTextureLayout::COLOR_WRITE, "a surface's first draw gets the texture it was asked for");
 }
 
 void scaled_clear_boundaries_and_loading_area() {
@@ -942,6 +1002,7 @@ int main() {
         enqueue_reported_failure_still_discards_the_partial_list();
         failed_record_waits_for_independent_upload_submissions();
         rectangle_clear_preserves_outside_pixels();
+        clear_swaps_a_surface_before_its_first_draw_is_recorded();
         scaled_clear_boundaries_and_loading_area();
         invalid_clear_arguments_do_not_mutate_color();
         depth_stencil_clear_executes_on_native_attachment();

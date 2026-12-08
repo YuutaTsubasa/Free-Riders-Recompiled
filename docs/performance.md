@@ -3167,7 +3167,9 @@ makes drawing look dearer than it is in normal play.
 The generated functions were compared with those of PR #467's core, which
 costs less per race frame. A hot function's source (`sub_82533B90`) is the
 same there except for `sfr::enter_function`; loops also lack our checkpoints,
-and calls skip the `sub_` to `__imp__sub_` jump. The main thread of a race
+and functions are not weak, so the compiler may inline them. (Letting it do so
+here, for the 17,818 functions no hook replaces, was measured too: no gain,
+and 0.3 MB more code. Not kept.) The main thread of a race
 runs beside the permit, so its entries took the branch marked unlikely, which
 the compiler had put past the end of every function, and tested seven fields
 there one by one.
@@ -3193,3 +3195,27 @@ the difference to the other core is therefore elsewhere.
 Race digests (Free Race, three runs before, two after, `SFR_PARALLEL_WORKER=0`):
 every racer's position agrees bit for bit up to about step 1230, where runs of
 the old build part from each other too.
+
+## 2026-12-07: clears are queued
+
+Sampling the main thread's stacks outside the game program showed who waits
+there: `NativePresentation::clear` emptied the render thread's queue before it
+recorded, so at each clear the title's thread waited for every draw before it.
+A clear is now queued like a draw; the waiting clear of the whole framebuffer
+(`SFR_DEFER_CLEARS`) too.
+
+Dolphin Resort Time Attack, D3D12, 1280x720, 60 s samples, share of wall time
+on the main thread:
+
+| | before (three runs) | after (two runs) |
+| --- | --- | --- |
+| waiting for the render thread | 0.87 / 0.32 / 0.66% | 0.00 / 0.00% |
+| everything but the frame limiter's sleep | 23.3 / 23.7 / 24.0% | 23.6 / 22.0% |
+
+That is about 0.1 ms a frame, less than two runs of one build differ by. The
+other backends were not timed.
+
+Screenshots of the same race: in-race frames of the two builds are identical
+where the runs are in step. Each build also gave one captured frame with
+the camera much too close to the racer (before: present 23100 of one run;
+after: present 24000 of one run), so that is not from this change.
