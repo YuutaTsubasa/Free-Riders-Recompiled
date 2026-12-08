@@ -718,13 +718,13 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
 }
 
 // The batch moves the racers, and the scene cameras' update (824B1788, main
-// thread, soon after the batch starts) follows the player's position. On the
-// console the batch takes longer to reach its writes than the main thread to
-// reach the cameras, so the camera always sees the position from before this
-// step. Here the host sometimes stops the main thread on the way for a few
+// thread, soon after the batch starts) follows the player's position.
+// Normally the main thread gets there first and the camera sees the position
+// from before this step (so it should be on the console, whose batch is
+// slower; not measured). Here the host sometimes stops the main thread on the way for a few
 // tenths of a millisecond: the camera then saw the new position, stood a
 // whole step too close to the racer for one frame and did not move in the
-// next (about 25 times in a Dolphin Resort Time Attack on a PC). So the batch
+// next (2 to 23 times in a Dolphin Resort Time Attack on a PC). So the batch
 // starts once the cameras are updated, at the latest when the frame's drawing
 // or the next race step begins, and never waits longer than 20 ms. The
 // racers' drawing waits for the batch in turn, or they would be drawn a step
