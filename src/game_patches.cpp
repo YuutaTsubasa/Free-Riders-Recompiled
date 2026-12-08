@@ -797,8 +797,7 @@ void wait_for_followed_racers(PPCContext& __restrict ctx, uint8_t* base) {
         },nullptr,"followed_racers",1000000);
     }
     if(++draws%2048==0)
-        std::cerr << "GAME_PATCH followed_racers draws=" << draws << " waited=" << waited << " whole_batch=" << whole << '
-';
+        std::cerr << "GAME_PATCH followed_racers draws=" << draws << " waited=" << waited << " whole_batch=" << whole << '\n';
 }
 }
 
