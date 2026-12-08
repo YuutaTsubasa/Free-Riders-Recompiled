@@ -17,6 +17,7 @@ struct RenderRect;
 struct RenderShader;
 struct RenderTexture;
 enum class RenderPrimitiveTopology;
+enum class RenderTextureLayout;
 struct RenderViewport;
 }
 
@@ -122,6 +123,28 @@ public:
     [[nodiscard]] std::string target_trace_name() const;
     // Tightly packed BGRA at render_width() x render_height().
     [[nodiscard]] std::vector<uint8_t> readback_color();
+    // The race's stereo test view (race_stereo.cpp, Issue #460): each eye is
+    // drawn as a whole frame. keep_left_eye copies the frame drawn so far (the
+    // left eye's, with its post effects and HUD) into a texture of its own;
+    // the next present shows that squeezed into the left half of the picture
+    // and the framebuffer (the right eye's) squeezed into the right half.
+    void keep_left_eye();
+    // Whether the next present is such a stereo frame.
+    [[nodiscard]] bool stereo_pending() const noexcept;
+    // The kept left eye, read back as readback_color reads the framebuffer.
+    [[nodiscard]] std::vector<uint8_t> readback_left_eye();
+    // The stereo frame's HUD layer: a render surface of the framebuffer's
+    // size (this key) that the HUD is drawn into once a frame, premultiplied
+    // (colour times coverage, coverage in alpha). begin_hud_layer clears it to
+    // transparent; the stereo present draws it over each eye's half, moved
+    // sideways by shift (clip-space x of a whole eye frame: the left eye's
+    // half by +shift, the right eye's by -shift).
+    static constexpr uint64_t hud_layer_key = 0xFFFFFFFF00000460ull;
+    void begin_hud_layer(float shift);
+    // The HUD layer as drawn so far, read back (empty without one), and the
+    // shift the present gives it.
+    [[nodiscard]] std::vector<uint8_t> readback_hud_layer();
+    [[nodiscard]] float hud_layer_shift() const noexcept;
     // Presents the framebuffer. When the frame only drew into the top-left
     // area (a title rendering at a back buffer smaller than the framebuffer),
     // that area is stretched to the window, as a console's scaler does; zero
@@ -207,6 +230,7 @@ public:
 private:
     using RecordFunction = void (*)(const void* payload, plume::RenderCommandList&, uint64_t generation);
     void record_async_raw(RecordFunction function, const void* payload, size_t bytes);
+    std::vector<uint8_t> readback(plume::RenderTexture& texture, plume::RenderTextureLayout after);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

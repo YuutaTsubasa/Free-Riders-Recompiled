@@ -118,7 +118,13 @@ private:
     // hands, On your Gear). The layout's width, this frame and the last.
     uint32_t split_layout_ = 0, split_layout_last_ = 0;
     bool plain_loading_screen_ = false, plain_now_loading_ = false;  // set_plain_loading_screen
+    bool hud_layer_ = false;  // set_hud_layer
 public:
+    // The race's stereo test view (race_stereo.cpp, Issue #460): while set,
+    // what the title draws or clears on its back buffer goes to the HUD layer
+    // (NativePresentation::hud_layer_key) instead.
+    void set_hud_layer(bool on) noexcept { hud_layer_ = on; }
+    [[nodiscard]] bool hud_layer() const noexcept { return hud_layer_; }
     // Whether the frame is (or the last one was) such a frame: it is laid out
     // and shown as the title's own 16:9 picture, not widened.
     [[nodiscard]] bool split_frame() const noexcept { return split_layout_ || split_layout_last_; }
