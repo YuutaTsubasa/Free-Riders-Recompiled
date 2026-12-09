@@ -344,6 +344,8 @@ with [docs/progress.md](docs/progress.md).
   Races use less CPU on Android, aimed at slower phones such as the Pixel 10a (#176): a check the game makes very often is now much cheaper. The picture is unchanged.
 - [v0.10.78 — Ultrawide World Grand Prix missions](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.78)
   Ultrawide (21:9 and wider): World Grand Prix mission races are no longer stretched; they show more at the sides like other races (#461).
+- [v0.10.79 — Steadier race camera](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.79)
+  The race camera no longer jumps close to your racer for a single frame now and then, and drawing a race takes a little less CPU time.
 
 ## System Requirements
 
