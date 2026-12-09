@@ -25,6 +25,7 @@
 #include "title_stats.h"
 #include "screen_overlay.h"
 #include "achievement_overlay.h"
+#include "frame_pairing.h"
 #include <map>
 #include <plume_render_interface.h>
 #include <algorithm>
@@ -54,6 +55,25 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
+
+// SFR_INTERP_PAIRING=1 (frame_pairing.h): the draws are recorded on the
+// guest's render thread, which also presents.
+static sfr::interp::FramePairing& frame_pairing() {
+    static sfr::interp::FramePairing pairing;
+    return pairing;
+}
+// An indexed draw is keyed by what the game asked for, its index count and
+// where its indices start (his key), not by the block of vertices native_draw
+// is given, which depends on the indices and on the path taken. Other draws
+// have no source in the key: the ring effects (DrawVertices called from
+// 0x8280F2A8) write their vertices to a new place every frame. Set by the
+// indexed draw for the native_draw calls it makes.
+struct IndexedDrawSite { uint32_t count=0; uint64_t indices=0; bool set=false; };
+static thread_local IndexedDrawSite indexed_draw_site;
+struct IndexedDrawScope {
+    IndexedDrawScope(uint32_t count,uint64_t indices) { indexed_draw_site={count,indices,true}; }
+    ~IndexedDrawScope() { indexed_draw_site={}; }
+};
 
 // Generated original bodies; the public sub_* names are overridden below.
 PPC_FUNC_IMPL(__imp__sub_824ED770);
@@ -969,6 +989,14 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
                   << std::chrono::duration<double>(std::chrono::steady_clock::now()-process_start).count()
                   << std::defaultfloat << '\n';
     }
+    if(sfr::interp::pairing_enabled() && sfr::active_memory) {
+        auto& memory=*sfr::active_memory;
+        const bool racing=sfr::interp::race_running([&](uint64_t address,uint32_t width)->std::optional<uint32_t> {
+            if(!memory.readable(address,width)) return std::nullopt;
+            return width==1?uint32_t(memory.load<uint8_t>(address)):memory.load<uint32_t>(address);
+        });
+        frame_pairing().present(racing,std::cerr);
+    }
     if(sfr::active_memory) draw_capture::at_present(frame_draws,*sfr::active_memory);
     frame_draws=frame_textured_draws=foreign_draws=0;
     frame_vertex_bytes=0;
@@ -1347,6 +1375,10 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         throw sfr::RuntimeStop("native-draw",vs_object,"draw shaders are not native-backed");
     const auto& vs=shaders.get(shaders.handle_of(vs_object));
     const auto& ps=shaders.get(shaders.handle_of(ps_object));
+    if(sfr::interp::pairing_enabled())
+        frame_pairing().draw({source,uint32_t(ctx.lr),vs_object,ps_object,primitive,
+                              indexed_draw_site.set?indexed_draw_site.count:count,
+                              indexed_draw_site.set?indexed_draw_site.indices:0},vs.interp_rules);
     const bool vulkan=sfr::selected_graphics_backend()==sfr::GraphicsBackend::vulkan;
     const bool per_pipeline=sfr::specializes_per_pipeline(sfr::selected_graphics_backend());
     if(vs.entry->code(vulkan).empty() || ps.entry->code(vulkan).empty()) {
@@ -2229,6 +2261,7 @@ SFR_GRAPHICS_HOOK(sub_824F56E8) {
     const uint32_t index_physical=(address&0x1FFFFFFFu)+(address>=0xE0000000u?0x1000u:0u);
     const uint32_t index_size=wide?4:2;
     if(!count || count>0x40000) throw sfr::RuntimeStop("native-draw",count,"unsupported index count");
+    const IndexedDrawScope indexed_site(count,uint64_t(index_physical)+uint64_t(start)*index_size);
     const uint32_t indices=sfr::NativeRenderer::guest_address(memory,index_physical+start*index_size,uint64_t(count)*index_size);
     const auto stream=stream0(device);
     if(!stream.stride) { note_empty_stream(0x824F5570); return; }

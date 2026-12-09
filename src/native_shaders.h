@@ -16,6 +16,8 @@ struct NativeShader {
     // The float4 constants its translation reads (shader_constant_use.h);
     // nothing when that is unknown and a draw uploads all 256.
     std::optional<std::vector<ConstantRun>> constant_runs;
+    // interp::rule_mask of its named constants (frame_pairing.h).
+    uint16_t interp_rules = 0;
     ~NativeShader();
 };
 class NativeShaders {
