@@ -1074,11 +1074,14 @@ struct NativePresentation::Impl {
         return wanted && render_thread_enabled() && pipelined() && !gpu_timing() &&
                graphics->backend() != GraphicsBackend::d3d11;
     }
-    uint64_t present_entry = 0;  // the queue position after the last queued present
+    // The queue position after the last queued present. Atomic: the guest's
+    // resource locks (synchronize_resource_memory) may wait for it from
+    // another guest thread.
+    std::atomic<uint64_t> present_entry{0};
     // The last queued present has been submitted and presented.
     void wait_for_present() {
         if (!render_thread.joinable()) return;
-        wait_for_head(present_entry);
+        wait_for_head(present_entry.load(std::memory_order_acquire));
         rethrow_worker_error();
     }
     // Draws and clears accumulate in one open list per frame; present,
@@ -3026,7 +3029,7 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         impl_->wait_in_flight();
         for (auto& callback : impl_->before_submit) callback();
         impl_->enqueue_list_work([](Impl& impl) { impl.present_frame(true); });
-        impl_->present_entry = impl_->queue_tail.load(std::memory_order_relaxed);
+        impl_->present_entry.store(impl_->queue_tail.load(std::memory_order_relaxed), std::memory_order_release);
         impl_->open = false;
         for (auto& callback : impl_->after_flush) callback(false);
     } else if (!impl_->present_frame(false)) {
