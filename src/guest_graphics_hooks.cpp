@@ -56,7 +56,6 @@
 #include <windows.h>
 #endif
 
-// Generated original bodies; the public sub_* names are overridden below.
 // SFR_INTERP_PAIRING=1 (frame_pairing.h): the draws are recorded on the
 // guest's render thread, which also presents.
 static sfr::interp::FramePairing& frame_pairing() {
@@ -76,6 +75,7 @@ struct IndexedDrawScope {
     ~IndexedDrawScope() { indexed_draw_site={}; }
 };
 
+// Generated original bodies; the public sub_* names are overridden below.
 PPC_FUNC_IMPL(__imp__sub_824ED770);
 PPC_FUNC_IMPL(__imp__sub_824ED588);
 PPC_FUNC_IMPL(__imp__sub_82500B38);
