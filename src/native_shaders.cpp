@@ -1,4 +1,5 @@
 #include "native_shaders.h"
+#include "frame_pairing.h"
 #include "guest_memory.h"
 #include "native_graphics.h"
 #include "runtime_shader_cache.h"
@@ -77,6 +78,8 @@ uint32_t NativeShaders::create(ShaderStage stage, uint32_t container) {
     auto next=std::make_unique<NativeShader>();
     next->entry=found;
     next->constant_runs=shader_constant_runs(source);
+    if(interp::pairing_enabled())
+        if(const auto constants=interp::shader_constants(source)) next->interp_rules=interp::rule_mask(*constants);
     // SFR_CONSTANT_TIMING=1 also names what each shader uploads.
     static const bool report=[]{ const char* s=std::getenv("SFR_CONSTANT_TIMING"); return s && *s=='1'; }();
     if(report) {
