@@ -348,6 +348,7 @@ void completed_frames_do_not_release_guest_execution() {
         clear.color_value = {frame % 2 ? 1.f : 0.f, 0, 0, 1};
         presentation.clear(clear);
         presentation.present();
+        presentation.wait_for_present();
         graphics.wait_idle();
         const auto before = released;
         presentation.flush();
@@ -407,6 +408,7 @@ void vulkan_swapchain_respects_surface_usage() {
         clear.color_value = {1, 0, 0, 1};
         presentation.clear(clear);
         presentation.present();
+        presentation.wait_for_present();
         graphics.wait_idle();
         require(RestrictedSurface::copies == ((RestrictedSurface::reported_usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ? 1u : 0u),
                 "presentation copies only when the swap-chain images support transfer destination usage");
@@ -449,7 +451,8 @@ void resized_windows_keep_presenting() {
     // Swap between landscape and portrait with a frame in flight and another
     // recorded. The resize must retire old image references before replacing
     // the swap chain, and keep the new blit framebuffers alive through submit.
-    for (unsigned frame = 0; frame < 12; ++frame) {
+    // More frames than refused presents in a row are put up with.
+    for (unsigned frame = 0; frame < 40; ++frame) {
         const int width = frame % 2 ? 240 : 480;
         const int height = frame % 2 ? 480 : 240;
         clear.color_value = {frame % 2 ? 1.f : 0.f, 0, 0, 1};
@@ -737,6 +740,65 @@ void enqueue_reported_failure_still_discards_the_partial_list() {
     require(cleanup_failed && submissions == 0, "observing the error must not permit the partial list to submit");
 }
 
+// The render thread submits and shows a present: the caller goes on while the
+// frame is still being recorded, and the frames keep their order.
+void presents_are_queued_behind_the_frames_draws() {
+    const char* off = std::getenv("SFR_PRESENT_THREAD");
+    if (off && *off == '0') return;
+    ScopedEnvironment render_thread("SFR_RENDER_THREAD", "1");
+    sfr::NativeGraphics graphics;
+    graphics.initialize();
+    if (graphics.backend() == sfr::GraphicsBackend::d3d11) return;
+    sfr::NativePresentation presentation(graphics, 19, 11);
+    sfr::NativeClear clear{};
+    clear.color = true;
+    presentation.clear(clear);
+    presentation.present();  // the first one shows the window, on this thread
+    for (unsigned frame = 0; frame < 6; ++frame) {
+        std::promise<void> release;
+        std::shared_future<void> go(release.get_future());
+        presentation.record_async([go = &go](plume::RenderCommandList&, uint64_t) {
+            if (go->wait_for(std::chrono::seconds(20)) != std::future_status::ready)
+                throw std::runtime_error("present waited for the frame's records");
+        });
+        clear.color_value = {1, 0, 0, 1};
+        presentation.clear(clear);
+        presentation.present();
+        // The next frame, asked for before this one has been submitted.
+        clear.color_value = {0, frame % 2 ? 1.f : 0.f, 1, 1};
+        presentation.clear(clear);
+        release.set_value();
+        presentation.wait_for_present();
+        require_pixels(presentation.readback_color(), 19, {255, uint8_t(frame % 2 ? 255 : 0), 0, 255});
+    }
+}
+
+// A record that fails ahead of a queued present: the present is skipped, the
+// error is reported, and after the flush that discards the list the next
+// frames work.
+void a_failed_record_skips_its_queued_present() {
+    ScopedEnvironment render_thread("SFR_RENDER_THREAD", "1");
+    sfr::NativeGraphics graphics;
+    graphics.initialize();
+    sfr::NativePresentation presentation(graphics, 19, 11);
+    sfr::NativeClear clear{};
+    clear.color = true;
+    presentation.clear(clear);
+    presentation.present();
+    for (unsigned round = 0; round < 3; ++round) {
+        presentation.record_async([](plume::RenderCommandList&, uint64_t) { throw std::runtime_error("ahead of a present"); });
+        rejects_with<std::runtime_error>([&] { presentation.present(); });  // reported here or by the flush
+        require(rejects_with<std::runtime_error>([&] { presentation.flush(); }), "the failed frame is reported");
+        clear.color_value = {0, 1, 0, 1};
+        for (unsigned frame = 0; frame < 3; ++frame) {
+            presentation.clear(clear);
+            presentation.present();
+        }
+        presentation.clear(clear);
+        require_pixels(presentation.readback_color(), 19, {0, 255, 0, 255});
+    }
+}
+
 struct FenceWaitCounter {
     inline static PFN_vkWaitForFences original;
     inline static unsigned calls = 0;
@@ -1001,6 +1063,8 @@ int main() {
         failed_async_record_waits_for_prior_gpu_work();
         enqueue_reported_failure_still_discards_the_partial_list();
         failed_record_waits_for_independent_upload_submissions();
+        presents_are_queued_behind_the_frames_draws();
+        a_failed_record_skips_its_queued_present();
         rectangle_clear_preserves_outside_pixels();
         clear_swaps_a_surface_before_its_first_draw_is_recorded();
         scaled_clear_boundaries_and_loading_area();

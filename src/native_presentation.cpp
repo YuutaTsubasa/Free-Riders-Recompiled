@@ -602,7 +602,7 @@ struct NativePresentation::Impl {
     // Android destroys the window's surface in the background; the swap chain
     // is made again on the new one when the app returns (or a present fails).
     // iOS keeps its Metal layer, and a new surface is the last resort there.
-    bool rebuild_swap_chain = false;
+    std::atomic<bool> rebuild_swap_chain{false};
     bool rebuild_surface();
 #endif
 #ifdef __ANDROID__
@@ -641,6 +641,29 @@ struct NativePresentation::Impl {
     // The port's own pictures over the frame (screen_overlay.h, Issue #288).
     std::unique_ptr<sfr::ScreenOverlayRenderer> overlay_renderer;
     std::pair<uint32_t, uint32_t> presented_area{0, 0};
+    // Solid rectangles over the shown frame, in runs of one colour.
+    struct PresentFill {
+        struct Run { plume::RenderColor colour; size_t first, count; };
+        std::vector<Run> runs;
+        std::vector<plume::RenderRect> rectangles;
+        void clear() { runs.clear(); rectangles.clear(); }
+        void add(const plume::RenderColor& colour, std::span<const plume::RenderRect> more) {
+            runs.push_back({colour, rectangles.size(), more.size()});
+            rectangles.insert(rectangles.end(), more.begin(), more.end());
+        }
+    };
+    // What the present being made shows. Written by the guest's thread once
+    // the queued present before it is done (wait_for_present).
+    struct {
+        bool stretch = false;
+        uint32_t width = 0, height = 0;  // the window's
+        plume::RenderViewport viewport;
+        std::array<uint32_t, 32> constants{};
+        PresentFill prompts, notice;
+    } present_state;
+    void present_fill(const PresentFill& fill);
+    void record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued);
+    bool present_frame(bool queued);
     float presented_aspect = 0.0f;
     std::atomic<bool> corner_anchor{false};  // set_corner_anchor
     void build_blit();
@@ -669,11 +692,11 @@ struct NativePresentation::Impl {
     ~Impl() {
         try { drain(); } catch (...) {}
         stop_render_thread();
-        if (ready && open) {
+        if (ready && list_begun) {
             // Unsubmitted commands may reference resources of owners already
             // destroyed; discard them instead of executing.
             command_list->end();
-            open = false;
+            list_begun = open = false;
         }
         if (ready) {
             command_list->begin();
@@ -795,6 +818,9 @@ struct NativePresentation::Impl {
     void run_list() {
         drain();
         for (auto& callback : before_submit) callback();
+        run_list_now();
+    }
+    void run_list_now() {
         const plume::RenderCommandList* lists[] = {command_list.get()};
         uint32_t waits = wait_semaphore ? 1 : 0, signals = signal_semaphore ? 1 : 0;
         graphics->queue().executeCommandLists(lists, 1, &wait_semaphore, waits, &signal_semaphore, signals, fence.get());
@@ -811,6 +837,9 @@ struct NativePresentation::Impl {
     void submit() {
         wait_in_flight();
         run_list();
+        swap_lists();
+    }
+    void swap_lists() {
         std::swap(command_list, spare_list);
         std::swap(fence, spare_fence);
         std::swap(timing, spare_timing);
@@ -848,6 +877,7 @@ struct NativePresentation::Impl {
     struct RecordSlot {
         NativePresentation::RecordFunction function = nullptr;
         SurfaceTarget* target = nullptr;
+        bool draws = true;  // false: the list's own work (begin, present), with no target or raster state
         plume::RenderViewport viewport;  // as the title had them when the draw was asked for
         plume::RenderRect scissor;
         uint64_t generation = 0;
@@ -884,9 +914,11 @@ struct NativePresentation::Impl {
                 auto& slot = slots[head % queue_capacity];
                 if (!worker_failed.load(std::memory_order_relaxed)) {
                     try {
-                        bind(slot.target);
-                        command_list->setViewports(slot.viewport);
-                        command_list->setScissors(slot.scissor);
+                        if (slot.draws) {
+                            bind(slot.target);
+                            command_list->setViewports(slot.viewport);
+                            command_list->setScissors(slot.scissor);
+                        }
                         slot.function(slot.payload, *command_list, slot.generation);
                     } catch (...) {
                         std::lock_guard lock(queue_mutex);
@@ -985,26 +1017,79 @@ struct NativePresentation::Impl {
             function(payload, *command_list, list_generation);
             return;
         }
-        ensure_open();
+        if (present_async_enabled()) ensure_open_async();
+        else ensure_open();
+        auto& slot = next_slot();
+        slot.function = function;
+        slot.target = target;
+        slot.draws = true;
+        scaled_raster(slot.viewport, slot.scissor);
+        slot.generation = list_generation;
+        std::memcpy(slot.payload, payload, bytes);
+        publish_slot();
+    }
+    RecordSlot& next_slot() {
         rethrow_worker_error();
         if (!render_thread.joinable()) start_render_thread();
         const uint64_t tail = queue_tail.load(std::memory_order_relaxed);
         if (tail - queue_head.load(std::memory_order_acquire) >= queue_capacity) wait_for_head(tail - queue_capacity + 1);
-        auto& slot = slots[tail % queue_capacity];
-        slot.function = function;
-        slot.target = target;
-        scaled_raster(slot.viewport, slot.scissor);
-        slot.generation = list_generation;
-        std::memcpy(slot.payload, payload, bytes);
+        return slots[tail % queue_capacity];
+    }
+    void publish_slot() {
+        const uint64_t tail = queue_tail.load(std::memory_order_relaxed);
         queue_tail.store(tail + 1, std::memory_order_seq_cst);
         if (worker_sleeping.load(std::memory_order_seq_cst)) {
             std::lock_guard lock(queue_mutex);
             work_ready.notify_one();
         }
     }
+    // The list's own work, in the queue's order.
+    void enqueue_list_work(void (*work)(Impl&)) {
+        struct Work { Impl* impl; void (*work)(Impl&); } payload{this, work};
+        auto& slot = next_slot();
+        slot.function = [](const void* bytes, plume::RenderCommandList&, uint64_t) {
+            const auto& queued = *static_cast<const Work*>(bytes);
+            queued.work(*queued.impl);
+        };
+        slot.target = nullptr;
+        slot.draws = false;
+        slot.generation = list_generation;
+        std::memcpy(slot.payload, &payload, sizeof payload);
+        publish_slot();
+    }
+    // The render thread also begins each frame's list, ends and submits it and
+    // presents it (as in knuckleslee's windows-core, PR #467), so the guest's
+    // thread makes no driver calls for them and does not wait for the queue
+    // to empty at each present. The next present first waits until this one
+    // has been submitted, so the guest is never more than a frame ahead and
+    // the swap chain is never used by both threads.
+    // SFR_PRESENT_THREAD=0 does it on the guest's thread. D3D11 replays on
+    // its immediate context, and SFR_GPU_TIMING reads its queries there: both
+    // stay on the guest's thread.
+    bool present_async_enabled() const {
+        static const bool wanted = [] {
+            const char* const text = std::getenv("SFR_PRESENT_THREAD");
+            return !(text && *text == '0');
+        }();
+        return wanted && render_thread_enabled() && pipelined() && !gpu_timing() &&
+               graphics->backend() != GraphicsBackend::d3d11;
+    }
+    // The queue position after the last queued present. Atomic: the guest's
+    // resource locks (synchronize_resource_memory) may wait for it from
+    // another guest thread.
+    std::atomic<uint64_t> present_entry{0};
+    // The last queued present has been submitted and presented.
+    void wait_for_present() {
+        if (!render_thread.joinable()) return;
+        wait_for_head(present_entry.load(std::memory_order_acquire));
+        rethrow_worker_error();
+    }
     // Draws and clears accumulate in one open list per frame; present,
-    // readback and explicit flushes submit it.
+    // readback and explicit flushes submit it. open is the guest thread's
+    // view (a begin may still be queued); list_begun is the list's own state,
+    // changed by whichever thread records.
     bool open = false;
+    bool list_begun = false;
     std::vector<std::function<void()>> before_submit;
     std::vector<std::function<void(bool)>> after_flush;
     // Binding generation: new lists and custom passes both invalidate the
@@ -1128,8 +1213,12 @@ struct NativePresentation::Impl {
     }
     void begin_list() {
         drain();
-        command_list->begin();
         ++list_generation;
+        start_list();
+    }
+    void start_list() {
+        command_list->begin();
+        list_begun = true;
         if (gpu_timing())
             if (auto* list = vulkan_list()) list->renderPassesBegun = list->renderPassesClearing = 0;
         if (gpu_timing()) {
@@ -1163,6 +1252,7 @@ struct NativePresentation::Impl {
             passes.ended = true;
         }
         command_list->end();
+        list_begun = false;
         if (gpu_timing())
             if (auto* list = vulkan_list()) {
                 passes_begun += list->renderPassesBegun;
@@ -1194,13 +1284,27 @@ struct NativePresentation::Impl {
     void ensure_open() {
         if (open) return;
         begin_list();
+        start_frame();
+        open = true;
+    }
+    void ensure_open_async() {
+        if (open) return;
+        // Before the begin below, so that entry carries the new generation.
+        ++list_generation;
+        enqueue_list_work([](Impl& impl) {
+            impl.start_list();
+            impl.start_frame();
+        });
+        open = true;
+    }
+    // A frame's list starts with the framebuffer bound.
+    void start_frame() {
         std::array<plume::RenderTextureBarrier, 2> barriers{
             plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE),
             plume::RenderTextureBarrier(depth.get(), plume::RenderTextureLayout::DEPTH_WRITE)};
         command_list->barriers(plume::RenderBarrierStage::GRAPHICS, barriers.data(), 2);
         command_list->setFramebuffer(framebuffer.get());
         bound = nullptr;
-        open = true;
         if (gpu_pass_timing()) mark_pass(fb_category);
     }
     void flush() {
@@ -1214,10 +1318,13 @@ struct NativePresentation::Impl {
             // Legacy texture uploads can follow the presentation fence or run
             // without a presentation frame. Complete those submissions too.
             graphics->wait_idle();
-            if (open) {
+            // A queued begin may have been skipped, or a queued present have
+            // failed halfway: only a list that was begun can be ended.
+            if (list_begun) {
                 command_list->end();
-                open = false;
+                list_begun = false;
             }
+            open = false;
             {
                 std::lock_guard lock(queue_mutex);
                 worker_error = nullptr;
@@ -2539,11 +2646,173 @@ std::pair<uint32_t, uint32_t> primary_display_size() {
 #endif
 }
 
+void NativePresentation::Impl::present_fill(const PresentFill& fill) {
+    // Small batches: some D3D12 drivers fail with hundreds of rectangles in one clear.
+    for (const auto& run : fill.runs)
+        for (size_t offset = 0; offset < run.count; offset += 16)
+            command_list->clearColor(0, run.colour, fill.rectangles.data() + run.first + offset,
+                                     uint32_t((std::min)(size_t(16), run.count - offset)));
+}
+
+void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued) {
+    const auto& frame = present_state;
+    if (gpu_pass_timing()) {
+        command_list->setFramebuffer(nullptr);  // ends the frame's last pass first
+        mark_pass(blit_category);
+    }
+    if (frame.stretch) {
+        const std::array<plume::RenderTextureBarrier, 2> draw_barriers{
+            plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::SHADER_READ),
+            plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COLOR_WRITE)};
+        command_list->barriers(plume::RenderBarrierStage::GRAPHICS, draw_barriers.data(), 2);
+        command_list->setFramebuffer(blit_targets[texture_index].get());
+        command_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        const plume::RenderRect scissor(0, 0, int32_t(frame.width), int32_t(frame.height));
+        command_list->setViewports(&frame.viewport, 1);
+        command_list->setScissors(&scissor, 1);
+        command_list->setGraphicsPipelineLayout(blit_layout.get());
+        command_list->setPipeline(blit_pipeline.get());
+        command_list->setGraphicsDescriptorSet(blit_texture.get(), 0);
+        command_list->setGraphicsDescriptorSet(blit_sampler.get(), 1);
+        command_list->setGraphicsPushConstants(0, frame.constants.data());
+        command_list->drawInstanced(3, 1, 0, 0);
+        present_fill(frame.prompts);
+        if (!queued && screen_layers_shown()) {
+            const auto& view = frame.viewport;
+            const auto layers = screen_layers(view.width, view.height);
+            if (!overlay_renderer)
+                overlay_renderer = std::make_unique<ScreenOverlayRenderer>(
+                    graphics->device(), graphics->queue(), graphics->backend(), swap_chain_format);
+            if (overlay_renderer->prepare(layers))
+                overlay_renderer->draw(*command_list, layers, view.x, view.y, view.width, view.height,
+                                       float(frame.width), float(frame.height));
+        }
+        present_fill(frame.notice);
+        command_list->setFramebuffer(nullptr);
+    } else {
+        const std::array<plume::RenderTextureBarrier, 2> copy_barriers{
+            plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COPY_SOURCE),
+            plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COPY_DEST)};
+        command_list->barriers(plume::RenderBarrierStage::COPY, copy_barriers.data(), 2);
+        command_list->copyTexture(swap_texture, color.get());
+    }
+    command_list->barriers(plume::RenderBarrierStage::NONE,
+        plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::PRESENT));
+    command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+        plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE));
+}
+
+// Acquires a swap-chain image, records the copy into it after the frame's
+// draws, submits the list and presents. queued: on the render thread, where
+// the guest's thread has already gone on to the next frame (it waited for the
+// frame in flight and submitted the uploads). False: nothing was shown and
+// the window is not touched further this time.
+bool NativePresentation::Impl::present_frame(bool queued) {
+    const auto send_queued = [this] {
+        end_list();
+        run_list_now();
+        swap_lists();
+    };
+    // No image: the frame's draws stay in the open list for the next present,
+    // but a queued frame's list has to go, as the next one begins its own.
+    const auto refused = [&] {
+        if (queued) send_queued();
+        return false;
+    };
+    uint32_t texture_index = 0;
+    plume::RenderCommandSemaphore* acquired_signal = nullptr;
+    plume::RenderCommandSemaphore* rendered_signal = nullptr;
+    if (!acquired.empty()) {
+        acquired_signal = acquired[next_acquired].get();
+        next_acquired = (next_acquired + 1) % uint32_t(acquired.size());
+    }
+    if (!swap_chain->acquireTexture(acquired_signal, &texture_index)) {
+#ifdef __ANDROID__
+        std::cerr << "NATIVE_PRESENTATION acquire_refused result=" << swap_chain_result(false)
+                  << " rebuild=1\n";
+        rebuild_swap_chain = true;  // the surface went away
+        return refused();
+#endif
+        if (++acquire_failures <= 8) {
+            std::cerr << "NATIVE_PRESENTATION acquire_refused attempt=" << acquire_failures
+                      << " result=" << swap_chain_result(false) << '\n';
+#ifdef SFR_IOS
+            if (acquire_failures > 4) {
+                rebuild_swap_chain = true;  // a new size did not help: a new surface
+                return refused();
+            }
+#endif
+            resize_swap_chain = true;
+            return refused();
+        }
+        throw std::runtime_error(with_result("failed to acquire native presentation texture", swap_chain_result(false)));
+    }
+    acquire_failures = 0;
+    if (texture_index >= swap_chain->getTextureCount() ||
+        (acquired_signal && texture_index >= rendered.size()))
+        throw std::runtime_error("acquired native presentation image index is out of range");
+    if (acquired_signal) rendered_signal = rendered[texture_index].get();
+    auto* swap_texture = swap_chain->getTexture(texture_index);
+    if (!swap_texture)
+        throw std::runtime_error("acquired native presentation texture is unavailable");
+#ifdef _WIN32
+    if (graphics->backend() == GraphicsBackend::d3d12 && !static_cast<plume::D3D12Texture*>(swap_texture)->d3d)
+        throw std::runtime_error("acquired native presentation texture is unavailable");
+#endif
+
+    // The copy to the swap-chain texture follows the frame's draws in their
+    // own list; pipelined, the frame is submitted without waiting for it.
+    if (!queued) {
+        if (pipelined()) ensure_open();
+        else {
+            flush();
+            begin_list();
+        }
+    }
+    record_present(swap_texture, texture_index, queued);
+    wait_semaphore = acquired_signal;
+    signal_semaphore = rendered_signal;
+    if (queued) send_queued();
+    else {
+        end_list();
+        if (pipelined()) {
+            submit();
+            open = false;
+            for (auto& callback : after_flush) callback(false);
+        } else {
+            execute();
+        }
+    }
+    if (!swap_chain->present(texture_index, rendered_signal ? &rendered_signal : nullptr, rendered_signal ? 1 : 0)) {
+#ifdef __ANDROID__
+        std::cerr << "NATIVE_PRESENTATION present_refused result=" << swap_chain_result(true)
+                  << " rebuild=1\n";
+        rebuild_swap_chain = true;
+        return false;
+#endif
+        // Made again next frame (the window is still shown below: a hidden
+        // one may be what refuses).
+        if (!present_refused())
+            throw std::runtime_error(with_result("failed to present native swap-chain texture", swap_chain_result(true)));
+    } else {
+        present_failures = 0;
+        suboptimal_kept = false;
+    }
+    return true;
+}
+
+void NativePresentation::wait_for_present() { impl_->wait_for_present(); }
+
 void NativePresentation::present(uint32_t area_width, uint32_t area_height, float display_aspect) {
     impl_->refuse_during_gpu_wait();
     if (!impl_->resize_script.empty()) impl_->run_resize_script();
     impl_->emit_deferred_clear();
-    impl_->drain();
+    // The first frame shows the window, and the achievement notification or page
+    // (screen_overlay.h) uploads textures: those stay on this thread.
+    const bool layers_shown = screen_layers_shown();
+    const bool async = impl_->present_async_enabled() && impl_->shown && !layers_shown;
+    if (async) impl_->wait_for_present();
+    else impl_->drain();
 
 #if defined(__ANDROID__) || defined(SFR_IOS)
     // Back from the background: draw into the new surface, or skip the frame.
@@ -2555,6 +2824,7 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         impl_->flush();
         impl_->wait_presentation_queue();
         impl_->blit_targets.clear();
+        const std::pair old_size{impl_->swap_chain->getWidth(), impl_->swap_chain->getHeight()};
         if (!impl_->swap_chain->resize()) {
 #ifdef __ANDROID__
             // The surface was lost (VK_ERROR_SURFACE_LOST_KHR on phones when
@@ -2595,6 +2865,11 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
             throw std::runtime_error("failed to resize the native swap chain");
         }
         impl_->resize_failures = 0;
+        // The window did change size: that is why the presents before this were
+        // refused, so they do not count towards giving up. A queued present
+        // meets this at every step of a window being dragged.
+        if (old_size != std::pair{impl_->swap_chain->getWidth(), impl_->swap_chain->getHeight()})
+            impl_->acquire_failures = impl_->present_failures = 0;
         impl_->rebuild_swap_chain_sync();
         if (impl_->blit_pipeline) impl_->build_blit_targets();
         std::cerr << "NATIVE_PRESENTATION resized images=" << impl_->swap_chain->getTextureCount()
@@ -2608,47 +2883,6 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // first frame, as before (no empty window flashes up).
     if (!impl_->shown && impl_->wayland) impl_->show_window();
 #endif
-    uint32_t texture_index = 0;
-    plume::RenderCommandSemaphore* acquired = nullptr;
-    plume::RenderCommandSemaphore* rendered = nullptr;
-    if (!impl_->acquired.empty()) {
-        acquired = impl_->acquired[impl_->next_acquired].get();
-        impl_->next_acquired = (impl_->next_acquired + 1) % uint32_t(impl_->acquired.size());
-    }
-    if (!impl_->swap_chain->acquireTexture(acquired, &texture_index)) {
-#ifdef __ANDROID__
-        std::cerr << "NATIVE_PRESENTATION acquire_refused result=" << impl_->swap_chain_result(false)
-                  << " rebuild=1\n";
-        impl_->rebuild_swap_chain = true;  // the surface went away
-        return;
-#endif
-        if (++impl_->acquire_failures <= 8) {
-            std::cerr << "NATIVE_PRESENTATION acquire_refused attempt=" << impl_->acquire_failures
-                      << " result=" << impl_->swap_chain_result(false) << '\n';
-#ifdef SFR_IOS
-            if (impl_->acquire_failures > 4) {
-                impl_->rebuild_swap_chain = true;  // a new size did not help: a new surface
-                return;
-            }
-#endif
-            impl_->resize_swap_chain = true;
-            return;
-        }
-        throw std::runtime_error(with_result("failed to acquire native presentation texture", impl_->swap_chain_result(false)));
-    }
-    impl_->acquire_failures = 0;
-    if (texture_index >= impl_->swap_chain->getTextureCount() ||
-        (acquired && texture_index >= impl_->rendered.size()))
-        throw std::runtime_error("acquired native presentation image index is out of range");
-    if (acquired) rendered = impl_->rendered[texture_index].get();
-    auto* swap_texture = impl_->swap_chain->getTexture(texture_index);
-    if (!swap_texture)
-        throw std::runtime_error("acquired native presentation texture is unavailable");
-#ifdef _WIN32
-    if (impl_->graphics->backend() == GraphicsBackend::d3d12 && !static_cast<plume::D3D12Texture*>(swap_texture)->d3d)
-        throw std::runtime_error("acquired native presentation texture is unavailable");
-#endif
-
     const bool part = area_width && area_height && area_width <= impl_->width &&
                       area_height <= impl_->height && (area_width != impl_->width || area_height != impl_->height);
     impl_->presented_area = part ? std::pair{area_width, area_height} : std::pair{impl_->width, impl_->height};
@@ -2682,33 +2916,21 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         std::lock_guard lock(impl_->avatar_notice_lock);
         model_line = impl_->avatar_notice.line(now);
     }
-    // The achievement notification or page (screen_overlay.h) is drawn too.
-    const bool layers_shown = screen_layers_shown();
     // The button prompts under the game's pose figures (Issue #284,
     // control_prompts.h), drawn after the blit.
     const std::vector<prompts::Sighting> sightings = prompts::enabled() ? prompts::take_sightings() : std::vector<prompts::Sighting>{};
     const bool stretch = !can_copy || part || out_width != impl_->render_width || out_height != impl_->render_height ||
                          pause > 0.0f || touch_shown || fps_shown || !model_line.empty() || layers_shown || !sightings.empty();
-    // The copy to the swap-chain texture follows the frame's draws in their
-    // own list; pipelined, the frame is submitted without waiting for it.
-    const bool pipelined = Impl::pipelined();
-    if (pipelined) impl_->ensure_open();
-    else {
-        impl_->flush();
-        impl_->begin_list();
-    }
-    if (Impl::gpu_pass_timing()) {
-        impl_->command_list->setFramebuffer(nullptr);  // ends the frame's last pass first
-        impl_->mark_pass(Impl::blit_category);
-    }
+    // What to show is decided here; record_present puts it in the frame's list
+    // and present_frame submits and shows it, on either thread.
+    auto& frame = impl_->present_state;
+    frame.stretch = stretch;
+    frame.width = out_width;
+    frame.height = out_height;
+    frame.prompts.clear();
+    frame.notice.clear();
     if (stretch) {
         impl_->build_blit();
-        const std::array<plume::RenderTextureBarrier, 2> draw_barriers{
-            plume::RenderTextureBarrier(impl_->color.get(), plume::RenderTextureLayout::SHADER_READ),
-            plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COLOR_WRITE)};
-        impl_->command_list->barriers(plume::RenderBarrierStage::GRAPHICS, draw_barriers.data(), 2);
-        impl_->command_list->setFramebuffer(impl_->blit_targets[texture_index].get());
-        impl_->command_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
         // The window keeps the framebuffer's shape, not the shown part's: a
         // console stretches the title's back buffer over the whole display,
         // so the 880x720 the loading screens set fills the same 16:9 area the
@@ -2722,19 +2944,13 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
                                                             display_aspect,
                                                             impl_->corner_anchor.load(std::memory_order_relaxed));
         const float view_width = shown_view.width, view_height = shown_view.height;
-        const plume::RenderViewport viewport(shown_view.x, shown_view.y, view_width, view_height);
-        const plume::RenderRect scissor(0, 0, int32_t(out_width), int32_t(out_height));
-        impl_->command_list->setViewports(&viewport, 1);
-        impl_->command_list->setScissors(&scissor, 1);
-        impl_->command_list->setGraphicsPipelineLayout(impl_->blit_layout.get());
-        impl_->command_list->setPipeline(impl_->blit_pipeline.get());
-        impl_->command_list->setGraphicsDescriptorSet(impl_->blit_texture.get(), 0);
-        impl_->command_list->setGraphicsDescriptorSet(impl_->blit_sampler.get(), 1);
+        const plume::RenderViewport& viewport = frame.viewport = plume::RenderViewport(shown_view.x, shown_view.y, view_width, view_height);
         // The shown part of the framebuffer (all of it when the game names no
         // area: 0 here would sample its corner texel over the whole window).
         const auto shown = impl_->render_rectangle({0, 0, int32_t(shown_width), int32_t(shown_height)});
         // The area as floats, then the touch controls as half floats (blit.hlsl).
-        std::array<uint32_t, 32> constants{};
+        auto& constants = frame.constants;
+        constants.fill(0);
         const float area[2] = {float(shown.right) / float(impl_->render_width),
                                float(shown.bottom) / float(impl_->render_height)};
         std::memcpy(constants.data(), area, sizeof area);
@@ -2756,8 +2972,6 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         std::copy(touch_words.begin(), touch_words.end(), constants.begin() + 2);
         impl_->touch_view = {viewport.x, viewport.y, viewport.width, viewport.height, float(out_width), float(out_height)};
         set_pointer_view(viewport.x, viewport.y, viewport.width, viewport.height, float(out_width), float(out_height));
-        impl_->command_list->setGraphicsPushConstants(0, constants.data());
-        impl_->command_list->drawInstanced(3, 1, 0, 0);
         if (!sightings.empty()) {
             // Pixel art of solid rectangles (control_prompts.h), cleared a
             // colour at a time in small batches like the line below.
@@ -2785,20 +2999,9 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
                     begin = end;
                     const plume::RenderColor value(float((colour >> 16) & 0xFF) / 255.0f, float((colour >> 8) & 0xFF) / 255.0f,
                                                    float(colour & 0xFF) / 255.0f, 1.0f);
-                    for (size_t offset = 0; offset < batch.size(); offset += 16)
-                        impl_->command_list->clearColor(0, value, batch.data() + offset,
-                                                        uint32_t((std::min)(size_t(16), batch.size() - offset)));
+                    frame.prompts.add(value, batch);
                 }
             }
-        }
-        if (layers_shown) {
-            const auto layers = screen_layers(view_width, view_height);
-            if (!impl_->overlay_renderer)
-                impl_->overlay_renderer = std::make_unique<ScreenOverlayRenderer>(
-                    impl_->graphics->device(), impl_->graphics->queue(), impl_->graphics->backend(), swap_chain_format);
-            if (impl_->overlay_renderer->prepare(layers))
-                impl_->overlay_renderer->draw(*impl_->command_list, layers, viewport.x, viewport.y, view_width, view_height,
-                                              float(out_width), float(out_height));
         }
         if (!model_line.empty()) {
             // "LOADING AVATAR MODEL 45%" in the frame's lower left corner, on a
@@ -2813,49 +3016,24 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
             const plume::RenderRect band{std::clamp(x - 2 * px, 0, w), std::clamp(y - 2 * px, 0, h),
                                          std::clamp(x + int(line.size()) * 6 * px + px, 0, w), std::clamp(y + 9 * px, 0, h)};
             if (band.left < band.right && band.top < band.bottom)
-                impl_->command_list->clearColor(0, plume::RenderColor(0.02f, 0.03f, 0.06f, 1.0f), &band, 1);
-            // Small batches: some D3D12 drivers fail with hundreds of rectangles in one clear.
-            for (size_t offset = 0; offset < pixels.size(); offset += 16)
-                impl_->command_list->clearColor(0, plume::RenderColor(0.90f, 0.95f, 1.0f, 1.0f), pixels.data() + offset,
-                                                uint32_t((std::min)(size_t(16), pixels.size() - offset)));
+                frame.notice.add(plume::RenderColor(0.02f, 0.03f, 0.06f, 1.0f), {&band, 1});
+            frame.notice.add(plume::RenderColor(0.90f, 0.95f, 1.0f, 1.0f), pixels);
         }
-        impl_->command_list->setFramebuffer(nullptr);
     } else {
-        const std::array<plume::RenderTextureBarrier, 2> copy_barriers{
-            plume::RenderTextureBarrier(impl_->color.get(), plume::RenderTextureLayout::COPY_SOURCE),
-            plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COPY_DEST)};
-        impl_->command_list->barriers(plume::RenderBarrierStage::COPY, copy_barriers.data(), 2);
-        impl_->command_list->copyTexture(swap_texture, impl_->color.get());
         set_pointer_view(0.0f, 0.0f, float(out_width), float(out_height), float(out_width), float(out_height));
     }
-    impl_->command_list->barriers(plume::RenderBarrierStage::NONE,
-        plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::PRESENT));
-    impl_->command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
-        plume::RenderTextureBarrier(impl_->color.get(), plume::RenderTextureLayout::COLOR_WRITE));
-    impl_->end_list();
-    impl_->wait_semaphore = acquired;
-    impl_->signal_semaphore = rendered;
-    if (pipelined) {
-        impl_->submit();
+    if (async) {
+        impl_->ensure_open_async();
+        // The frame before has been submitted (wait_for_present): once the GPU
+        // is done with it, its list is the next one recorded.
+        impl_->wait_in_flight();
+        for (auto& callback : impl_->before_submit) callback();
+        impl_->enqueue_list_work([](Impl& impl) { impl.present_frame(true); });
+        impl_->present_entry.store(impl_->queue_tail.load(std::memory_order_relaxed), std::memory_order_release);
         impl_->open = false;
         for (auto& callback : impl_->after_flush) callback(false);
-    } else {
-        impl_->execute();
-    }
-    if (!impl_->swap_chain->present(texture_index, rendered ? &rendered : nullptr, rendered ? 1 : 0)) {
-#ifdef __ANDROID__
-        std::cerr << "NATIVE_PRESENTATION present_refused result=" << impl_->swap_chain_result(true)
-                  << " rebuild=1\n";
-        impl_->rebuild_swap_chain = true;
+    } else if (!impl_->present_frame(false)) {
         return;
-#endif
-        // Made again next frame (the window is still shown below: a hidden
-        // one may be what refuses).
-        if (!impl_->present_refused())
-            throw std::runtime_error(with_result("failed to present native swap-chain texture", impl_->swap_chain_result(true)));
-    } else {
-        impl_->present_failures = 0;
-        impl_->suboptimal_kept = false;
     }
     if (!impl_->shown) impl_->show_window();
     // A window of another size settled: the frame's targets follow it.
