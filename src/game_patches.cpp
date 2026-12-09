@@ -16,6 +16,7 @@
 #include "cpu_difficulty.h"
 #include <mutex>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <atomic>
 #include <chrono>
@@ -586,6 +587,7 @@ void collision_queue_drained() {
 // returns to 823B6DD8): frames that skip it, before the race or paused,
 // start no batch.
 thread_local bool collision_wait_reached=false;
+bool followed_racers_moved();  // with the camera gate below
 void collision_batch_due() {
     std::lock_guard lock(collision_gate.mutex);
     if(collision_gate.state==CollisionBatchGate::State::idle)
@@ -606,8 +608,9 @@ void collision_batch_finished() {
 // called from the helper's return address so the half-built job rescue
 // (82A53BC0) covers it. Like a helper it holds a helper lease from before its
 // empty test until its job returns, so the batch resets no job it is running.
-// It stops when the queue is empty.
-void help_collision_batch(PPCContext& __restrict ctx, uint8_t* base, uint32_t queue) {
+// It stops when the queue is empty, or with only_followed when the racers a
+// camera follows have moved.
+void help_collision_batch(PPCContext& __restrict ctx, uint8_t* base, uint32_t queue, bool only_followed) {
     sfr::JobLifetime::Lease lease(job_lifetime,sfr::JobLifetime::Kind::helper);
     if(!lease.try_acquire()) return;  // a deletion holds it: only wait
     const uint64_t started=collision_steady_ns();
@@ -619,7 +622,7 @@ void help_collision_batch(PPCContext& __restrict ctx, uint8_t* base, uint32_t qu
     sfr::active_memory->store<uint32_t>(ctx.r1.u32,r1.u32);
     const uint32_t slot=ctx.r1.u32+80;
     uint64_t jobs=0;
-    for(;;) {
+    while(!only_followed || !followed_racers_moved()) {
         ctx.r3.u64=queue;
         sub_82750B30(ctx,base);
         if(ctx.r3.u32!=0) break;  // empty
@@ -660,8 +663,9 @@ void help_collision_batch(PPCContext& __restrict ctx, uint8_t* base, uint32_t qu
 // started within a millisecond here; one that has not after 8 ms is taken as
 // never started. A running batch is waited for (at most 1000 ms, reported);
 // with SFR_MAIN_HELPS_COLLISION (default on) the main thread runs its queued
-// jobs meanwhile.
-void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
+// jobs meanwhile. With only_followed it ends once the racers a camera follows
+// have moved, and the batch goes on.
+void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base, bool only_followed=false) {
     if(!step_waits_collision() || sfr::current_guest_thread_id()!=1) return;
     using State=CollisionBatchGate::State;
     {
@@ -673,11 +677,12 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
     // when the main thread helps - when the batch has a queue it has not yet
     // found empty (queue set).
     struct Wait {
-        bool helps=false, finished=false, never_started=false;
+        bool helps=false, only_followed=false, finished=false, never_started=false;
         uint32_t queue=0, exhausted=0;
         std::chrono::steady_clock::time_point deadline{};
     } wait;
     wait.helps=main_helps_collision();
+    wait.only_followed=only_followed;
     for(;;) {
         wait.queue=0;
         sfr::traced_host_wait([](void* argument) {
@@ -696,15 +701,16 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
                 return result.helps && collision_gate.state==State::running && collision_gate.queue &&
                        collision_gate.queue!=result.exhausted;
             };
-            collision_gate.changed.wait_until(lock,result.deadline,[&]{
-                return collision_gate.state==State::idle || help();
-            });
-            result.finished=collision_gate.state==State::idle;
+            const auto finished=[&]{
+                return collision_gate.state==State::idle || (result.only_followed && followed_racers_moved());
+            };
+            collision_gate.changed.wait_until(lock,result.deadline,[&]{ return finished() || help(); });
+            result.finished=finished();
             if(!result.finished && help()) result.queue=collision_gate.queue;
         },&wait,"collision_batch",1000000000);
         if(!wait.queue) break;
         // Run the batch's jobs until its queue is empty, then only wait.
-        help_collision_batch(ctx,base,wait.queue);
+        help_collision_batch(ctx,base,wait.queue,only_followed);
         wait.exhausted=wait.queue;
     }
     static std::atomic<uint32_t> waits{0},unstarted{0},timeouts{0};
@@ -717,18 +723,23 @@ void wait_for_collision_batch(PPCContext& __restrict ctx, uint8_t* base) {
                   << " timeouts=" << late_count << '\n';
 }
 
-// The batch moves the racers, and the scene cameras' update (824B1788, main
-// thread, soon after the batch starts) follows the player's position.
-// Normally the main thread gets there first and the camera sees the position
-// from before this step (so it should be on the console, whose batch is
-// slower; not measured). Here the host sometimes stops the main thread on the way for a few
-// tenths of a millisecond: the camera then saw the new position, stood a
-// whole step too close to the racer for one frame and did not move in the
-// next (2 to 23 times in a Dolphin Resort Time Attack on a PC). So the batch
-// starts once the cameras are updated, at the latest when the frame's drawing
-// or the next race step begins, and never waits longer than 20 ms. The
-// racers' drawing waits for the batch in turn, or they would be drawn a step
-// behind. SFR_BATCH_WAITS_CAMERA=0 turns both off.
+// The batch's jobs move the racers (822AB150, argument racer+0x60), and the
+// scene cameras' update (824B1788, main thread, soon after the batch starts)
+// follows the player's position. Normally the main thread gets there first
+// and the camera sees the position from before this step (so it should be on
+// the console, whose batch is slower; not measured). Here the host sometimes
+// stops the main thread on the way for a few tenths of a millisecond: the
+// camera then saw the new position, stood a whole step too close to the racer
+// for one frame and did not move in the next (2 to 23 times in a Dolphin
+// Resort Time Attack on a PC). So the jobs of the racers a camera follows
+// start once the cameras are updated, at the latest when the frame's drawing,
+// the next race step or a deletion of actors begins, and never wait longer
+// than 20 ms; the other
+// jobs run meanwhile. They are queued before the batch's other jobs (about 350
+// in a race), and the racers' drawing waits for them, or the racer would be
+// drawn a step behind. Holding the whole batch back instead cost the
+// Thor about 4 ms a frame when the workers share a core with the render thread
+// (docs/performance.md). SFR_BATCH_WAITS_CAMERA=0 turns it off.
 bool batch_waits_camera() {
     static const bool on=[]{ const char* t=std::getenv("SFR_BATCH_WAITS_CAMERA"); return !t || *t!='0'; }();
     return on;
@@ -737,8 +748,21 @@ struct CameraGate {
     std::mutex mutex;
     std::condition_variable changed;
     std::atomic<bool> closed{false};
+    std::atomic<uint32_t> moving{0};  // followed racers' jobs taken and not finished
+    std::atomic<uint32_t> taken{0};   // of this step's batch
+    uint32_t expected=0;              // main thread: those of the step before
 };
 CameraGate camera_gate;
+bool racers_drawn=true;  // main thread: this step's first racer drawing has begun
+void close_camera_gate() {
+    camera_gate.expected=camera_gate.taken.exchange(0);  // that batch has finished
+    racers_drawn=false;
+    camera_gate.closed.store(true,std::memory_order_release);
+}
+// Every followed racer's job of this step is done.
+bool followed_racers_moved() {
+    return camera_gate.taken.load()>=camera_gate.expected && camera_gate.moving.load()==0;
+}
 void open_camera_gate() {
     if(!camera_gate.closed.load(std::memory_order_acquire) || sfr::current_guest_thread_id()!=1) return;
     { std::lock_guard lock(camera_gate.mutex); camera_gate.closed.store(false,std::memory_order_release); }
@@ -755,6 +779,73 @@ void wait_for_camera() {
     static std::atomic<uint32_t> timeouts{0};
     if(!opened && timeouts++<8) std::cerr << "GAME_PATCH batch_waits_camera timeouts=" << timeouts << '\n';
 }
+// A racer some camera follows: the first one, or one that no computer
+// controls (as in race_track below).
+bool camera_follows(uint32_t racer) {
+    auto& memory=*sfr::active_memory;
+    if(!racer || !memory.readable(racer,0xC98)) return false;
+    const uint32_t team=memory.readable(0x83E52FDC,4)?memory.load<uint32_t>(0x83E52FDC):0;
+    const uint32_t list=team && memory.readable(team+36,4)?memory.load<uint32_t>(team+36):0;
+    if(list && memory.readable(list,4) && memory.load<uint32_t>(list)==racer) return true;
+    const uint32_t controller=memory.load<uint32_t>(racer+0xC94);
+    return !(controller && memory.readable(controller,4) && memory.load<uint32_t>(controller)==0x821A1EF0u &&
+             memory.load<uint32_t>(racer+0x74)==1);
+}
+// Before the racers are drawn: wait for the followed racers' jobs, taking
+// jobs of the batch meanwhile.
+void wait_for_followed_racers(PPCContext& __restrict ctx, uint8_t* base) {
+    if(!batch_waits_camera() || racers_drawn || sfr::current_guest_thread_id()!=1) return;
+    racers_drawn=true;
+    open_camera_gate();
+    static uint32_t draws=0,waited=0;
+    static uint64_t waited_ns=0;
+    if(!followed_racers_moved()) {
+        const uint64_t started=collision_steady_ns();
+        wait_for_collision_batch(ctx,base,true);
+        waited_ns+=collision_steady_ns()-started;
+        ++waited;
+    }
+    if(++draws%2048==0)
+        std::cerr << "GAME_PATCH followed_racers draws=" << draws << " waited=" << waited
+                  << " waited_ms=" << double(waited_ns)/1e6 << std::endl;
+}
+constexpr uint32_t racer_job=0x822AB150;
+// The batch's thread: whether it has queued this batch's jobs of the followed
+// racers, and which they were.
+thread_local bool followed_queued=true;
+thread_local std::array<uint32_t,8> followed_jobs{};
+}
+
+// The queue's put (r3 queue, r4 job). 823B5D40 puts its list in order (next at
+// +516), returning to 823B5DF0: before the first, put the followed racers'.
+PPC_FUNC_IMPL(__imp__sub_827507F8);
+SFR_CONCURRENT_HOOK(sub_827507F8) {
+    sfr::enter_function(ctx,"sub_827507F8",0x827507F8);
+    if(ctx.lr!=0x823B5DF0 || !batch_waits_camera()) {
+        __imp__sub_827507F8(ctx,base);
+        return;
+    }
+    auto& memory=*sfr::active_memory;
+    const uint32_t queue=ctx.r3.u32, job=ctx.r4.u32;
+    if(!followed_queued) {
+        followed_queued=true;
+        followed_jobs.fill(0);
+        size_t count=0;
+        for(uint32_t next=job;next && count<followed_jobs.size();next=memory.load<uint32_t>(uint64_t(next)+516)) {
+            if(memory.load<uint32_t>(uint64_t(next)+168)!=racer_job ||
+               !camera_follows(memory.load<uint32_t>(uint64_t(next)+520)-0x60)) continue;
+            followed_jobs[count++]=next;
+            ctx.r3.u64=queue;
+            ctx.r4.u64=next;
+            ctx.lr=0x823B5DF0;
+            __imp__sub_827507F8(ctx,base);
+        }
+    }
+    if(std::find(followed_jobs.begin(),followed_jobs.end(),job)!=followed_jobs.end()) return;
+    ctx.r3.u64=queue;
+    ctx.r4.u64=job;
+    ctx.lr=0x823B5DF0;
+    __imp__sub_827507F8(ctx,base);
 }
 
 PPC_FUNC_IMPL(__imp__sub_824B1788);
@@ -762,6 +853,28 @@ SFR_CONCURRENT_HOOK(sub_824B1788) {
     sfr::enter_function(ctx,"sub_824B1788",0x824B1788);
     __imp__sub_824B1788(ctx,base);
     open_camera_gate();
+}
+
+// A racer's job in the collision batch.
+PPC_FUNC_IMPL(__imp__sub_822AB150);
+SFR_CONCURRENT_HOOK(sub_822AB150) {
+    sfr::enter_function(ctx,"sub_822AB150",0x822AB150);
+    if(!batch_waits_camera() || !camera_follows(ctx.r5.u32-0x60)) {
+        __imp__sub_822AB150(ctx,base);
+        return;
+    }
+    camera_gate.moving.fetch_add(1);
+    camera_gate.taken.fetch_add(1);
+    struct Moved {
+        ~Moved() {
+            camera_gate.moving.fetch_sub(1);
+            // The main thread may be waiting for this in wait_for_collision_batch.
+            { std::lock_guard lock(collision_gate.mutex); }
+            collision_gate.changed.notify_all();
+        }
+    } moved;
+    wait_for_camera();
+    __imp__sub_822AB150(ctx,base);
 }
 
 // A task's drawing (method 12).
@@ -776,13 +889,13 @@ SFR_CONCURRENT_HOOK(sub_822980C8) {
 PPC_FUNC_IMPL(__imp__sub_822802C8);
 SFR_CONCURRENT_HOOK(sub_822802C8) {
     sfr::enter_function(ctx,"sub_822802C8",0x822802C8);
-    if(batch_waits_camera()) wait_for_collision_batch(ctx,base);
+    wait_for_followed_racers(ctx,base);
     __imp__sub_822802C8(ctx,base);
 }
 PPC_FUNC_IMPL(__imp__sub_8227EEE8);
 SFR_CONCURRENT_HOOK(sub_8227EEE8) {
     sfr::enter_function(ctx,"sub_8227EEE8",0x8227EEE8);
-    if(batch_waits_camera()) wait_for_collision_batch(ctx,base);
+    wait_for_followed_racers(ctx,base);
     __imp__sub_8227EEE8(ctx,base);
 }
 
@@ -792,7 +905,7 @@ SFR_CONCURRENT_HOOK(sub_823B6D40) {
     collision_wait_reached=false;
     __imp__sub_823B6D40(ctx,base);
     if(collision_wait_reached && step_waits_collision() && sfr::current_guest_thread_id()==1) {
-        if(batch_waits_camera()) camera_gate.closed.store(true,std::memory_order_release);
+        if(batch_waits_camera()) close_camera_gate();
         collision_batch_due();
     }
     collision_wait_reached=false;
@@ -801,9 +914,9 @@ SFR_CONCURRENT_HOOK(sub_823B6D40) {
 PPC_FUNC_IMPL(__imp__sub_823B5D40);
 SFR_CONCURRENT_HOOK(sub_823B5D40) {
     sfr::enter_function(ctx,"sub_823B5D40",0x823B5D40);
-    wait_for_camera();
     sfr::JobLifetime::Lease batch(job_lifetime,sfr::JobLifetime::Kind::batch);
     acquire_lifetime(batch);
+    followed_queued=false;
     collision_batch_running();
     static std::atomic<bool> reported{false};
     if(!reported.exchange(true))
@@ -886,6 +999,8 @@ SFR_CONCURRENT_HOOK(sub_8249FD50) {
         __imp__sub_8249FD50(ctx,base);
         return;
     }
+    // A running job may be waiting for the cameras, and this thread for it.
+    open_camera_gate();
     sfr::JobLifetime::Lease deletion(job_lifetime,sfr::JobLifetime::Kind::deletion);
     acquire_lifetime(deletion);
     // Keep admission closed through derived destructors and the original
