@@ -3288,3 +3288,44 @@ Windows, D3D12, two traced runs: 0 and 0 frames a step ahead, of about 9,950.
 The drawing waited 27 times at most in a run, 3 ms in all. Seven captured race
 frames are identical to those of the first fix, and the race data agrees to
 the end (`scripts/race_digest_compare.py`).
+
+## 2026-12-09: submit and present on the render thread
+
+At each present the guest's thread used to wait until the render thread had
+recorded every queued draw, then end the frame's list, submit it and present
+it, all with driver calls on the guest's thread. As in PR #467's core, the
+render thread now also begins each frame's list, ends it, submits it and
+presents it. The guest's thread queues the present and goes on; before the
+next present it waits until this one has been presented, so it is never more
+than a frame ahead and the swap chain is never used by two threads.
+
+It stays on the guest's thread with D3D11 (which replays on its immediate
+context), with `SFR_GPU_TIMING` (which reads its queries there), for the first
+frame (which shows the window) and while an achievement notification or page
+is on the screen (they upload textures). `SFR_PRESENT_THREAD=0` turns it off.
+
+AYN Thor, Dolphin Resort Time Attack, one program with it on and off (mean
+drawn frame, skipped of 9,600, race speed), in run order:
+
+| | on | off |
+| --- | --- | --- |
+| normal, first pair | 9.65 ms, 31, 0.9995 | 12.46 ms, 39, 0.9993 |
+| normal, second pair | 10.40 ms, 21, 0.9992 | 12.54 ms, 36, 0.9993 |
+| shared core, first pair | 13.75 ms, 307, 0.9945 | 15.82 ms, 1215, 0.9994 |
+| shared core, three more (cooled 30 min) | 14.05 ms, 156, 0.9994 / 13.90 ms, 152, 0.9994 | 15.73 ms, 504, 0.9993 |
+| 0.10.79 (normal / shared core) | | 13.04 ms / 15.36 ms |
+
+The shared core case's first run on (0.9945, 6 resyncs) was not repeated in
+two more runs. 0 access violations.
+
+macOS (M1, MoltenVK), the release check's whole race to present 21000: on
+4.63 and 4.60 ms, off 5.73 ms (last logged drawn frame), all at 0.9993, with no
+MoltenVK errors; the presentation and resolution tests pass there.
+
+Windows, D3D12, Dolphin Resort Time Attack: the last logged drawn frame
+averaged 3.74 / 3.67 / 3.67 ms against 3.91 / 4.43 / 4.79 ms for 0.10.79's
+code. The race's captured frames are identical, and the race data agrees to
+the end. The title's captured frames differ from 0.10.79's in which frame of
+its animation and sparkles they caught; with it off they differ the same way
+(110 consecutive title frames of an on and an off run are identical), so
+that is not from where the present runs.
