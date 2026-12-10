@@ -26,6 +26,7 @@
 #include "screen_overlay.h"
 #include "achievement_overlay.h"
 #include "frame_pairing.h"
+#include "pacing_probe.h"
 #include <map>
 #include <plume_render_interface.h>
 #include <algorithm>
@@ -737,6 +738,13 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
         const bool now_loading=sfr::plain_race_loading_take_now_loading();
         graphics().presentation().set_corner_anchor(sfr::plain_loading::corner_anchored(plain_screen,now_loading));
         graphics().set_plain_loading_screen(plain_screen,now_loading);
+        if(sfr::pacing::probe_enabled() && sfr::active_memory) {
+            auto& memory=*sfr::active_memory;
+            graphics().presentation().note_race_frame(sfr::interp::race_running([&](uint64_t address,uint32_t width)->std::optional<uint32_t> {
+                if(!memory.readable(address,width)) return std::nullopt;
+                return width==1?uint32_t(memory.load<uint8_t>(address)):memory.load<uint32_t>(address);
+            }));
+        }
         graphics().present_front_buffer(ctx.r3.u32);
         // SFR_TEST_RACE_DRAW_MS=<ms> (testing): each drawn race frame takes that
         // much longer, as on a device whose GPU cannot keep 60 fps.

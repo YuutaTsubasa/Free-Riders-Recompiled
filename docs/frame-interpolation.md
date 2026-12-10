@@ -98,10 +98,34 @@ compared with his line by line. `tests/pacing_test.cpp` is his
 Only `RefreshRange` came from `display_info.h`; his Windows queries come with
 the step that runs the pacer. Nothing calls it yet.
 
+## Step 4: the pacer on our present thread, logging (2026-12-10)
+
+`SFR_INTERP_PACING=1` runs his `PacingDriver` (`src/pacing_probe.*`) on the
+present thread: each real frame's arrival, whether it was the race proper,
+and the window's display rate (once a second, from Windows or SDL). Every
+5 s of racing it logs what the pacer would have planned:
+
+`INTERP_PACING frames= hz= real_only= interval_ms_p50= p90= late_ms_p50= p90= margin_ms= blends_per_frame= reals_per_frame= hold_ms_p50= p90= reanchors= real_dropped= skip_passed=`
+
+`SFR_INTERP_PACING_HZ=<rate>` plans as for a display of that rate (his
+`CORE_LIVE_REFRESH_HZ`). No image cost is fed in yet (the margin is his
+2 ms floor), and frames are taken as shown at their targets: what is real
+here is the logic clock, not the presents.
+
+Dolphin Resort, Windows D3D12, `tailsmachine`:
+
+- The window's display reports 60 Hz, so his pacer shows real frames only
+  (`real_only=1`, no blends): at 60 Hz interpolation adds nothing.
+- The 60 Hz logic arrives steadily: interval p50 16.66 ms, p90 17.0-17.5 ms;
+  arrivals later than the clock p90 under 1 ms; 0-3 reanchors per 5 s.
+- As a 144 Hz display: about 2.2 blended images per logic frame and a real
+  one in 10-18% of them (refreshes rarely fall on a real frame), each real
+  frame held about 18.4 ms (one logic step plus the margin).
+
 ## Next steps
 
-1. Running the pacer on our present thread: real frames at display time,
-   one game frame late.
+1. Presenting real frames at the pacer's display times (one logic frame
+   late) on a display over 61 Hz.
 2. Re-running a frame's recorded list with blended constants (Vulkan, D3D12;
    D3D11 keeps real frames).
 3. Blending live, then a launcher setting. It is on by default in his core;
