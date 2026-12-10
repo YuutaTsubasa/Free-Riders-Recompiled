@@ -89,8 +89,8 @@
 #include "depth_flip_point_gs_dxbc.h"
 #include "depth_flip_line_gs_dxbc.h"
 #include "depth_flip_triangle_gs_dxbc.h"
-#include "pacing_probe.h"
 #endif
+#include "pacing_probe.h"
 
 namespace {
 #ifdef _WIN32
