@@ -78,9 +78,30 @@ of 600 frames would blend. The others: pairing 0-8, camera_accel 0-4,
 fov_accel 0-2, camera_cut 0-1, no_previous 0-8 (the first frame after a
 pause or loading).
 
+## Step 3: the pacer (2026-12-10)
+
+`src/pacing/`: his display-time scheduler, copied from `windows-core/src/live/`
+with only the namespace (`sfr::pacing`) and include paths changed, so it can be
+compared with his line by line. `tests/pacing_test.cpp` is his
+`live_pacing_test.cpp` the same way; it passes unchanged.
+
+- `PacingDriver` keeps a logic clock from the 60 Hz frame arrivals and shows
+  display time D the logic time D - L (L = one logic step plus a margin that
+  grows with how late frames arrive and what an image costs).
+- `plan()` lists the images to present before the next logic frame: blended
+  images at t between two real frames, and the real one; `admit()` checks
+  each again just before it starts, skipping it when it would miss its
+  refresh or push the next logic frame back.
+- It follows the display: a reported rate, the composition clock, flip
+  statistics, VRR ranges. At 61 Hz or less it presents real frames only.
+
+Only `RefreshRange` came from `display_info.h`; his Windows queries come with
+the step that runs the pacer. Nothing calls it yet.
+
 ## Next steps
 
-1. A pacer that shows real frames at display time, one game frame late.
+1. Running the pacer on our present thread: real frames at display time,
+   one game frame late.
 2. Re-running a frame's recorded list with blended constants (Vulkan, D3D12;
    D3D11 keeps real frames).
 3. Blending live, then a launcher setting. It is on by default in his core;
