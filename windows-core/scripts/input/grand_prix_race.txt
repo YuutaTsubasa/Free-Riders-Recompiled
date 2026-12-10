@@ -1,0 +1,31 @@
+CORE_INPUT_SCRIPT 1 60000
+# Signed-in save candidate; operator calibration required after the GP selection.
+# Use CORE_PROFILE=1, CORE_INPUT_AS_LIVE=1 and a per-run copy of bench/gfx-compare/tools/save_seed.
+# Prefix is the measured P01 / dolphin_full_race route, including its menu timing.
+# This is a GP behaviour run: AI, attacks, rank, finishing and no crash; no TA tolerances.
+# Read docs/LOGIC_RATE_NEXT.md before running. to_grand_prix.txt is not this route.
+[menu_ready]
+0 pad 0 1 0 0 0 0 0 0 0
+120000 say ok
+382500 say ok
+645000 say ok
+907500 say start
+2407500 say ok
+# 50.125 s: default World Grand Prix, replacing Dolphin's right-to-Time-Attack.
+3007500 say ok
+# 60.125 s: only if the saved GP-intro flag is clear, START centres the story SKIP hand.
+# Check page ownership here: a completed-intro save can already be at team selection.
+3607500 pad 0 1 0x10 0 0 0 0 0 0
+3619500 pad 0 1 0 0 0 0 0 0 0
+# 70.125 / 80.125 s: default team, then first available mission. Check both screens.
+4207500 say ok
+4807500 say ok
+# 90.125 s: mission dialogue SKIP. Confirm this edge precedes the race anchor;
+# otherwise it would pause the race and must be removed/retimed by the operator.
+5407500 pad 0 1 0x10 0 0 0 0 0 0
+5419500 pad 0 1 0 0 0 0 0 0 0
+[race_begin]
+# Ten GAME minutes of forward input; completion requires authoritative finish telemetry.
+# The menu suffix is intentionally finite: a wrong page remains visible for calibration.
+0 pad 0 1 0 0 0 0 32767 0 0
+36000000 pad 0 1 0 0 0 0 0 0 0

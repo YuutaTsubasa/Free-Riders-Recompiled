@@ -1,0 +1,7 @@
+CORE_INPUT_SCRIPT 1 60000
+# A while racing, then A at the relay gate.
+[menu_ready]
+1000 pad 0 1 0x1000 0 0 0 0 0 0
+2000 pad 0 1 0 0 0 0 0 0 0
+3000 pad 0 1 0x1000 0 0 0 0 0 0
+4000 pad 0 1 0 0 0 0 0 0 0
