@@ -48,11 +48,40 @@ change from frame to frame. His core shows those from the next frame instead
 of blending them (`take_next_draw`). The 2026-11-08 measurement
 (98.6-99.0%) used a different key.
 
+## Step 2: blend math and fallback policy (2026-12-10)
+
+`src/frame_blend.*`, ported from his `interp.cpp` with his unit tests
+(`tests/frame_blend_test.cpp`: the same cases and numbers):
+
+- **Matrices:** a model-view step is taken rigidly (rotation and translation,
+  a fraction t of the way) when it is rigid and under 60 degrees and 20
+  units; a lerp when it is not rigid; not at all when it is larger.
+- **Per constant (`blend_draw`):** model-view, normal matrix, the projection
+  (the draw's own MVP * MV^-1, or the frame's), bones (each bone its own step,
+  an outlier the body's), bone normals, light directions (normalized lerp),
+  texture matrix (a wrapped scroll goes the short way), `u_TexBaseAlpha`.
+  Everything else keeps frame N's value.
+- **Draws that cannot pair (`take_next_draw`):** frame N+1's values with only
+  the camera moved back; an orthographic (HUD) matrix is left as it is.
+- **Policy (`decide`, `decide_live`):** real frames only when the pair rate
+  is under 0.95, the camera cuts (over 30 degrees or 20 units), the camera's
+  step or the zoom changes suddenly, or outside the race proper.
+
+With `SFR_INTERP_PAIRING=1` the game now also reads each draw's model-view
+and MVP, finds the frame's camera step and projection as his core does (the
+most common value), and logs what `decide` would say for every race frame:
+
+`INTERP_DECIDE frames= blend= no_previous= resized= pairing= camera_cut= camera_accel= fov_accel=`
+
+Dolphin Resort, same run as above (13 windows of 600 race frames): 587-600
+of 600 frames would blend. The others: pairing 0-8, camera_accel 0-4,
+fov_accel 0-2, camera_cut 0-1, no_previous 0-8 (the first frame after a
+pause or loading).
+
 ## Next steps
 
-1. The blend math and fallback policy with his unit tests (pure code).
-2. A pacer that shows real frames at display time, one game frame late.
-3. Re-running a frame's recorded list with blended constants (Vulkan, D3D12;
+1. A pacer that shows real frames at display time, one game frame late.
+2. Re-running a frame's recorded list with blended constants (Vulkan, D3D12;
    D3D11 keeps real frames).
-4. Blending live, then a launcher setting. It is on by default in his core;
+3. Blending live, then a launcher setting. It is on by default in his core;
    ours will follow once it is measured on the Thor, Mac and Windows.

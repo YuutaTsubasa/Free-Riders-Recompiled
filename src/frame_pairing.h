@@ -7,7 +7,9 @@
 // chosen by the constants' names. This part changes nothing on screen. With
 // SFR_INTERP_PAIRING=1 it logs how many draws pair and how many carry a
 // constant it knows how to blend, so the next steps start from numbers.
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -70,22 +72,45 @@ std::vector<int> pair_draws(std::span<const DrawKey> a, std::span<const DrawKey>
 // Collects a frame's draws and, at each present of the race proper, how
 // many of the frame before found a pair; reports a summary every window
 // race frames.
+// A draw's model-view and model-view-projection matrices (row-major), when
+// its vertex shader names them: step 2 decides from them, per race frame,
+// whether the frame would be blended (frame_blend.h).
+struct DrawMatrices {
+    bool model_view = false, projection = false;
+    std::array<float, 16> mv{}, mvp{};
+};
+// Where a shader's model-view and projection constants are (first register,
+// rows), or -1 (frame_blend's rules: a model-view of 3 or 4 rows, a 4-row
+// projection).
+struct MatrixRegisters {
+    int16_t model_view = -1, model_view_rows = 0, projection = -1;
+};
+MatrixRegisters matrix_registers(const std::vector<Constant>& constants);
+// The matrices of a draw from its big-endian float4 vertex constants.
+DrawMatrices draw_matrices(const MatrixRegisters& registers, std::span<const uint8_t> vertex_constants);
+
 class FramePairing {
 public:
     explicit FramePairing(uint32_t window = 600) : window_(window ? window : 1) {}
     // rules: rule_mask of the draw's vertex shader.
-    void draw(const DrawKey& key, uint16_t rules);
+    void draw(const DrawKey& key, uint16_t rules, const DrawMatrices& matrices = {});
     // Ends the frame. racing: the frame was the race proper.
     void present(bool racing, std::ostream& log);
     struct Window {
         uint32_t frames = 0, pairs_measured = 0, below_95 = 0;
         uint64_t draws = 0, paired = 0, previous = 0, with_view = 0, with_bones = 0;
         double lowest = 1.0;
+        // decide()'s verdict for each race frame after the first (Reason).
+        std::array<uint32_t, 8> reasons{};
     };
     const Window& window() const { return totals_; }
 private:
     uint32_t window_;
     std::vector<DrawKey> previous_, current_;
+    std::vector<DrawMatrices> previous_matrices_, current_matrices_;
+    // The previous frame's summary for decide(), as frame_blend's Summary.
+    struct Step;
+    std::shared_ptr<Step> previous_step_;
     bool previous_racing_ = false;
     uint64_t current_view_ = 0, current_bones_ = 0;
     Window totals_{};

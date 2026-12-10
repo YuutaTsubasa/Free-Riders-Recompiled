@@ -1,6 +1,7 @@
 #pragma once
 #include "shader_cache.h"
 #include "shader_constant_use.h"
+#include "frame_pairing.h"
 #include <memory>
 #include <optional>
 #include <vector>
@@ -18,6 +19,8 @@ struct NativeShader {
     std::optional<std::vector<ConstantRun>> constant_runs;
     // interp::rule_mask of its named constants (frame_pairing.h).
     uint16_t interp_rules = 0;
+    // Where its model-view and projection constants are (frame_pairing.h).
+    interp::MatrixRegisters interp_matrices;
     ~NativeShader();
 };
 class NativeShaders {
