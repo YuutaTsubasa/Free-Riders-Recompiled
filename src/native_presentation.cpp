@@ -90,6 +90,7 @@
 #include "depth_flip_line_gs_dxbc.h"
 #include "depth_flip_triangle_gs_dxbc.h"
 #endif
+#include "pacing_probe.h"
 
 namespace {
 #ifdef _WIN32
@@ -1078,6 +1079,47 @@ struct NativePresentation::Impl {
     // resource locks (synchronize_resource_memory) may wait for it from
     // another guest thread.
     std::atomic<uint64_t> present_entry{0};
+    // SFR_INTERP_PACING=1: his pacer fed with the real frames as they reach
+    // the present thread (pacing_probe.h). The guest thread sets the next
+    // frame's flag, and after waiting for the last present (so the present
+    // thread is done with them) copies it to the one present_frame reads.
+    std::unique_ptr<sfr::pacing::PacingProbe> pacing_probe;
+    bool probe_racing_next = false, probe_racing = false;
+    uint64_t probe_frame = 0;
+    std::atomic<double> probe_hz{0};
+    std::chrono::steady_clock::time_point probe_hz_at{};
+    // The window's display's refresh rate, once a second (guest thread).
+    void probe_query_display() {
+        const auto now = std::chrono::steady_clock::now();
+        if (probe_hz_at != std::chrono::steady_clock::time_point{} && now - probe_hz_at < std::chrono::seconds(1)) return;
+        probe_hz_at = now;
+        double hz = 0;
+#ifdef _WIN32
+        if (window) {
+            MONITORINFOEXW info{};
+            info.cbSize = sizeof info;
+            DEVMODEW mode{};
+            mode.dmSize = sizeof mode;
+            if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) &&
+                EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+                hz = mode.dmDisplayFrequency;
+        }
+#else
+        if (window) {
+            SDL_DisplayMode mode{};
+            const int display = SDL_GetWindowDisplayIndex(window);
+            if (display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 && mode.refresh_rate > 0)
+                hz = mode.refresh_rate;
+        }
+#endif
+        probe_hz.store(hz, std::memory_order_relaxed);
+    }
+    void probe_arrive() {
+        if (!pacing_probe) return;
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        pacing_probe->display(probe_hz.load(std::memory_order_relaxed), std::cerr);
+        pacing_probe->arrive(now, probe_frame, probe_racing, std::cerr);
+    }
     // The last queued present has been submitted and presented.
     void wait_for_present() {
         if (!render_thread.joinable()) return;
@@ -2708,6 +2750,7 @@ void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture
 // frame in flight and submitted the uploads). False: nothing was shown and
 // the window is not touched further this time.
 bool NativePresentation::Impl::present_frame(bool queued) {
+    probe_arrive();
     const auto send_queued = [this] {
         end_list();
         run_list_now();
@@ -2802,6 +2845,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
 }
 
 void NativePresentation::wait_for_present() { impl_->wait_for_present(); }
+void NativePresentation::note_race_frame(bool racing) { impl_->probe_racing_next = racing; }
 
 void NativePresentation::present(uint32_t area_width, uint32_t area_height, float display_aspect) {
     impl_->refuse_during_gpu_wait();
@@ -2813,6 +2857,12 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     const bool async = impl_->present_async_enabled() && impl_->shown && !layers_shown;
     if (async) impl_->wait_for_present();
     else impl_->drain();
+    if (sfr::pacing::probe_enabled()) {
+        if (!impl_->pacing_probe) impl_->pacing_probe = std::make_unique<sfr::pacing::PacingProbe>();
+        impl_->probe_query_display();
+        impl_->probe_racing = impl_->probe_racing_next;
+        ++impl_->probe_frame;
+    }
 
 #if defined(__ANDROID__) || defined(SFR_IOS)
     // Back from the background: draw into the new surface, or skip the frame.

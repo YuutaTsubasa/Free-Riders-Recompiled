@@ -134,6 +134,9 @@ public:
     // that counts on the last present being in the GPU's queue, such as
     // NativeGraphics::wait_idle.
     void wait_for_present();
+    // SFR_INTERP_PACING=1 (pacing_probe.h): whether the frame about to be
+    // presented is the race proper. Called before present.
+    void note_race_frame(bool racing);
     // While set, a frame that does not fill the window is shown in its bottom
     // right corner instead of centered: the plain race loading screen (Issue
     // #365) is black but for Now Loading, which then sits in the window's
