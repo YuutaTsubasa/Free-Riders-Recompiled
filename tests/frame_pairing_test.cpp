@@ -104,6 +104,10 @@ void windows_report_pair_rates() {
     const auto line = log.str();
     require(line.find("INTERP_PAIRING frames=3 measured=2 draws=1") == 0, line.c_str());
     require(line.find("pair_rate=0.7500 lowest=0.5000 below_95=1 with_view=0.6000") != std::string::npos, line.c_str());
+    // decide() on each race frame: the first has none before it, then one
+    // pairs fully (no camera known: blend) and one pairs half.
+    require(line.find("INTERP_DECIDE frames=3 blend=1 no_previous=1 resized=0 pairing=1 camera_cut=0") != std::string::npos,
+            line.c_str());
 }
 }
 

@@ -1378,7 +1378,12 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
     if(sfr::interp::pairing_enabled())
         frame_pairing().draw({source,uint32_t(ctx.lr),vs_object,ps_object,primitive,
                               indexed_draw_site.set?indexed_draw_site.count:count,
-                              indexed_draw_site.set?indexed_draw_site.indices:0},vs.interp_rules);
+                              indexed_draw_site.set?indexed_draw_site.indices:0},vs.interp_rules,
+                             sfr::interp::draw_matrices(vs.interp_matrices,[&] {
+                                 // VS float4 c0..c255 at +1920, big-endian (as below).
+                                 memory.check(uint64_t(device)+1920,4096);
+                                 return std::span<const uint8_t>(memory.base()+uint64_t(device)+1920,4096);
+                             }()));
     const bool vulkan=sfr::selected_graphics_backend()==sfr::GraphicsBackend::vulkan;
     const bool per_pipeline=sfr::specializes_per_pipeline(sfr::selected_graphics_backend());
     if(vs.entry->code(vulkan).empty() || ps.entry->code(vulkan).empty()) {

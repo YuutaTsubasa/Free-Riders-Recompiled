@@ -79,7 +79,10 @@ uint32_t NativeShaders::create(ShaderStage stage, uint32_t container) {
     next->entry=found;
     next->constant_runs=shader_constant_runs(source);
     if(interp::pairing_enabled())
-        if(const auto constants=interp::shader_constants(source)) next->interp_rules=interp::rule_mask(*constants);
+        if(const auto constants=interp::shader_constants(source)) {
+            next->interp_rules=interp::rule_mask(*constants);
+            next->interp_matrices=interp::matrix_registers(*constants);
+        }
     // SFR_CONSTANT_TIMING=1 also names what each shader uploads.
     static const bool report=[]{ const char* s=std::getenv("SFR_CONSTANT_TIMING"); return s && *s=='1'; }();
     if(report) {
