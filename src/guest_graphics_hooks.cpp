@@ -710,6 +710,8 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
     // The achievement notification and page (Issue #288): input, timing.
     sfr::AchievementOverlay::instance().poll(
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), sfr::present_count.load());
+    // The World Grand Prix pages (Issue #479).
+    sfr::grand_prix_present(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
     const bool frame_drawn=rendering_this_frame();
     // SFR_RACE_PACING=1 (testing): how evenly a race's drawn frames were
     // presented, every 1200 of them.

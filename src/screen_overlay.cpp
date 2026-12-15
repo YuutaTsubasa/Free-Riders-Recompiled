@@ -1,30 +1,44 @@
 #include "screen_overlay.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <mutex>
 
 namespace sfr {
 namespace {
+constexpr size_t owners = size_t(ScreenLayerOwner::count);
 std::mutex source_mutex;
-ScreenLayerSource layer_source;
-std::atomic<bool> layers_shown{false};
+std::array<ScreenLayerSource, owners> layer_sources;
+std::array<std::atomic<bool>, owners> layers_shown{};
 std::function<void(const std::vector<ScreenTouch>&)> touch_sink;
 }
 
-void set_screen_layer_source(ScreenLayerSource source) {
+void set_screen_layer_source(ScreenLayerSource source, ScreenLayerOwner owner) {
     std::lock_guard lock(source_mutex);
-    layer_source = std::move(source);
+    layer_sources[size_t(owner)] = std::move(source);
 }
-void set_screen_layers_shown(bool shown) { layers_shown.store(shown, std::memory_order_relaxed); }
-bool screen_layers_shown() { return layers_shown.load(std::memory_order_relaxed); }
+void set_screen_layers_shown(bool shown, ScreenLayerOwner owner) {
+    layers_shown[size_t(owner)].store(shown, std::memory_order_relaxed);
+}
+bool screen_layers_shown() {
+    for (const auto& shown : layers_shown)
+        if (shown.load(std::memory_order_relaxed)) return true;
+    return false;
+}
 
 std::vector<ScreenLayer> screen_layers(float view_width, float view_height) {
-    ScreenLayerSource source;
+    std::array<ScreenLayerSource, owners> sources;
     {
         std::lock_guard lock(source_mutex);
-        source = layer_source;
+        sources = layer_sources;
     }
-    return source ? source(view_width, view_height) : std::vector<ScreenLayer>{};
+    std::vector<ScreenLayer> out;
+    for (size_t owner = 0; owner < owners; ++owner) {
+        if (!sources[owner] || !layers_shown[owner].load(std::memory_order_relaxed)) continue;
+        auto layers = sources[owner](view_width, view_height);
+        out.insert(out.end(), std::make_move_iterator(layers.begin()), std::make_move_iterator(layers.end()));
+    }
+    return out;
 }
 
 void set_screen_touch_sink(std::function<void(const std::vector<ScreenTouch>&)> sink) {

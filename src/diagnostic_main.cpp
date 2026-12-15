@@ -37,6 +37,7 @@
 #include "content_files.h"
 #include "achievements.h"
 #include "achievement_overlay.h"
+#include "grand_prix_overlay.h"
 #include "screen_overlay.h"
 #include "multibyte_unicode.h"
 #include "render_state_entries.h"
@@ -5112,6 +5113,13 @@ int main(int argc, char** argv) {
                     std::move(xdbf), sfr::achievement_file(saves && *saves ? saves : "save", sfr::local_profile().xuid),
                     language.xbox_language, !(notify && *notify == '0'), std::move(host));
             else std::cerr << "ACHIEVEMENT_OVERLAY configured=0 error=" << error << '\n';
+            // The World Grand Prix pages (grand_prix_overlay.h, Issue #479):
+            // the game reads no input while one is up.
+            sfr::GrandPrixOverlay::Host prix;
+            prix.pad_buttons = [] { return sfr::nui_pad_buttons_through_hold(); };
+            prix.key_down = [](int key) { return sfr::input().key_down(key); };
+            prix.page_shown = [](bool shown) { sfr::set_input_held(shown); };
+            sfr::GrandPrixOverlay::instance().configure(language.xbox_language, std::move(prix));
             sfr::set_screen_touch_sink([](const std::vector<sfr::ScreenTouch>& touches) {
                 std::vector<sfr::AchievementOverlay::Touch> list;
                 for (const auto& t : touches) list.push_back({t.id, t.x, t.y});
