@@ -24,7 +24,7 @@ void put16(std::vector<uint8_t>& d, uint16_t v) {
 // A version-1 pack as the game's font files are: FONTDATF with a glyph for
 // each character of `alphabet` (numbered from 1; 0 is the space), a page entry
 // and FONTSTLB with `texts`.
-std::vector<uint8_t> make_pack(const std::u16string& alphabet, const std::vector<std::u16string>& texts) {
+std::vector<uint8_t> make_pack(const std::u16string& alphabet, const std::vector<std::u16string>& texts, bool with_page = false) {
     std::vector<uint8_t> font = {'F', 'O', 'N', 'T', 'D', 'A', 'T', 'F'};
     font.resize(16, 0);
     put32(font, uint32_t(alphabet.size()));
@@ -38,6 +38,28 @@ std::vector<uint8_t> make_pack(const std::u16string& alphabet, const std::vector
     }
     put32(font, 0);
     std::vector<uint8_t> pages(16, 0x11);
+    if (with_page) {
+        // One page of one row of cells (512 x 34), the DDS's pixels B, G, R,
+        // A; glyph 1's cell has a single texel (30, 20, 10, 255) at its corner.
+        constexpr uint32_t width = 512, height = 34, header = 64;
+        const uint32_t size = 128 + width * height * 4;
+        pages.clear();
+        put16(pages, 1);
+        put16(pages, 1);
+        put32(pages, header);
+        put32(pages, size);
+        pages.push_back(0x11);
+        pages.push_back('p');
+        pages.push_back(0);
+        pages.resize(header, 0);
+        std::vector<uint8_t> dds(128, 0);
+        dds[0] = 'D', dds[1] = 'D', dds[2] = 'S', dds[3] = ' ';
+        dds[12] = uint8_t(height), dds[16] = uint8_t(width & 0xFF), dds[17] = uint8_t(width >> 8);
+        dds.resize(size, 0);
+        const size_t texel = 128 + size_t(23) * 4;
+        dds[texel] = 10, dds[texel + 1] = 20, dds[texel + 2] = 30, dds[texel + 3] = 255;
+        pages.insert(pages.end(), dds.begin(), dds.end());
+    }
     std::vector<uint8_t> strings = {'F', 'O', 'N', 'T', 'S', 'T', 'L', 'B'};
     strings.resize(16, 0);
     put32(strings, uint32_t(texts.size()));
@@ -75,6 +97,17 @@ int main() try {
     auto texts = strings(pack);
     require(texts.size() == 3 && texts[0] == u"World Grand Prix", "strings read back");
     require(texts[1] == u"Free Race", "every string reads back");
+
+    // The font itself.
+    GameFont game;
+    require(!read_font(pack, game), "no pages: no font");
+    const auto with_page = make_pack(alphabet, {u"World"}, true);
+    require(read_font(with_page, game), "the font reads");
+    require(game.pages.size() == 1 && game.pages[0].height == 34 && game.cells_per_page == 22, "its page");
+    const auto* w = game.find(u'W');
+    require(w && w->number == 1 && w->width == 10 && w->right == 1 && !game.find(u'Q'), "its glyphs");
+    const uint8_t* corner = game.pages[0].rgba.data() + 23 * 4;
+    require(corner[0] == 30 && corner[1] == 20 && corner[2] == 10 && corner[3] == 255, "B, G, R, A become R, G, B, A");
 
     const std::vector<Replacement> story = {{u"World Grand Prix", u"Story Mode"}};
     require(replace(pack, story) == 1, "only the whole string is replaced");

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +31,7 @@ struct Replacement {
 struct PackFont {
     size_t glyphs_at = 0, glyph_count = 0;  // FONTDATF's glyph records
     size_t strings_at = 0, strings_end = 0; // FONTSTLB
+    size_t pages_at = 0, pages_end = 0;     // the glyph pages
 };
 bool find_pack_font(std::span<const uint8_t> pack, PackFont& font);
 // The pack's whole size from its offset table (0 when it is not a pack).
@@ -47,6 +49,28 @@ size_t replace(std::span<uint8_t> pack, std::span<const Replacement> replacement
 // UTF-8 to UTF-16 (for the tables in the code).
 std::u16string utf16(std::string_view utf8);
 std::string utf8(std::u16string_view text);
+
+// The font itself, to draw the port's own pages with the game's letters
+// (grand_prix_overlay.h). Read from the player's files as the game loads
+// them; nothing of it is kept anywhere else.
+struct GameFont {
+    struct Glyph {
+        int32_t width = 0, left = 0, right = 0;  // ink width, left bearing, right spacing
+        uint32_t number = 0;                     // cell
+    };
+    std::map<char16_t, Glyph> glyphs;
+    struct Page {
+        uint32_t height = 0;          // 512 wide
+        std::vector<uint8_t> rgba;    // straight alpha
+    };
+    std::vector<Page> pages;
+    uint32_t cells_per_page = 0;
+    static constexpr uint32_t cell_w = 23, cell_h = 34, per_row = 22, page_w = 512;
+    static constexpr float baseline = 27, size = 22;  // in the cell; the em the glyphs were drawn at
+    const Glyph* find(char16_t code) const;
+};
+// False when the pack has no font or its pages are not the expected kind.
+bool read_font(std::span<const uint8_t> pack, GameFont& font);
 
 // World Grand Prix to Story Mode in the game's six languages.
 std::span<const Replacement> story_mode_replacements();

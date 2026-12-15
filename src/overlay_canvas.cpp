@@ -294,6 +294,63 @@ void OverlayCanvas::draw_image(const DecodedImage& image, float x, float y, floa
         }
 }
 
+void OverlayCanvas::fill_slanted(float x, float y, float w, float h, float slant, OverlayColor top, OverlayColor bottom) {
+    if (w <= 0 || h <= 0) return;
+    const float lean = slant / h;  // horizontal shift per pixel going up
+    const float norm = 1.0f / std::sqrt(1.0f + lean * lean);
+    const float left_min = (std::min)(x, x + slant), right_max = (std::max)(x + w, x + w - slant);
+    const int x0 = (std::max)(0, int(std::floor(left_min))), y0 = (std::max)(0, int(std::floor(y)));
+    const int x1 = (std::min)(int(width_), int(std::ceil(right_max))), y1 = (std::min)(int(height_), int(std::ceil(y + h)));
+    for (int py = y0; py < y1; ++py) {
+        const float cy = float(py) + 0.5f;
+        const OverlayColor color = mix(top, bottom, std::clamp((cy - y) / h, 0.0f, 1.0f));
+        const float vertical = std::clamp(cy - y + 0.5f, 0.0f, 1.0f) * std::clamp(y + h - cy + 0.5f, 0.0f, 1.0f);
+        // The edges at this row (the bottom edge starts at x, the top at x + slant).
+        const float up = (y + h - cy) * lean;
+        const float left = x + up, right = x + w - slant + up;
+        for (int px = x0; px < x1; ++px) {
+            const float cx = float(px) + 0.5f;
+            const float inside = std::clamp((cx - left) * norm + 0.5f, 0.0f, 1.0f) * std::clamp((right - cx) * norm + 0.5f, 0.0f, 1.0f);
+            if (inside > 0) blend(px, py, color, inside * vertical);
+        }
+    }
+}
+
+void OverlayCanvas::draw_tinted(const uint8_t* rgba, uint32_t stride, uint32_t rows, float sx, float sy, float sw, float sh, float x,
+                                float y, float w, float h, OverlayColor tint) {
+    if (!rgba || w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
+    const int x0 = (std::max)(0, int(std::floor(x))), y0 = (std::max)(0, int(std::floor(y)));
+    const int x1 = (std::min)(int(width_), int(std::ceil(x + w))), y1 = (std::min)(int(height_), int(std::ceil(y + h)));
+    // Texels outside the part read as clear, so a glyph does not take its
+    // neighbour's edge.
+    const int left = int(std::floor(sx)), top = int(std::floor(sy));
+    const int right = int(std::ceil(sx + sw)), bottom = int(std::ceil(sy + sh));
+    const auto texel = [&](int tx, int ty, int c) -> float {
+        if (tx < left || ty < top || tx >= right || ty >= bottom || tx < 0 || ty < 0 || tx >= int(stride) || ty >= int(rows)) return 0.0f;
+        return float(rgba[(size_t(ty) * stride + size_t(tx)) * 4 + size_t(c)]);
+    };
+    for (int py = y0; py < y1; ++py)
+        for (int px = x0; px < x1; ++px) {
+            const float u = sx + (float(px) + 0.5f - x) / w * sw - 0.5f;
+            const float v = sy + (float(py) + 0.5f - y) / h * sh - 0.5f;
+            const int ix = int(std::floor(u)), iy = int(std::floor(v));
+            const float fx = u - float(ix), fy = v - float(iy);
+            // Bilinear on alpha-weighted colour, so clear texels add no colour.
+            float value[4] = {};
+            const float weights[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+            const int offsets[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+            for (int k = 0; k < 4; ++k) {
+                const float a = texel(ix + offsets[k][0], iy + offsets[k][1], 3) / 255.0f;
+                for (int c = 0; c < 3; ++c) value[c] += weights[k] * a * texel(ix + offsets[k][0], iy + offsets[k][1], c) / 255.0f;
+                value[3] += weights[k] * a;
+            }
+            if (value[3] <= 0.0f) continue;
+            const OverlayColor color{value[0] / value[3] * tint.r, value[1] / value[3] * tint.g, value[2] / value[3] * tint.b,
+                                     value[3] * tint.a};
+            blend(px, py, color, 1.0f);
+        }
+}
+
 float OverlayCanvas::text(const OverlayFonts& fonts, std::string_view text, float x, float baseline, float pixels,
                           OverlayColor color, OverlayFonts::Face face, float max_width) {
     std::string shown(text);

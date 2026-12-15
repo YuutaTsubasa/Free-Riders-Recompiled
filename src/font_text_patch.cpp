@@ -50,7 +50,7 @@ bool find_pack_font(std::span<const uint8_t> d, PackFont& font) {
         if (std::memcmp(d.data() + fa, "FONTDATF", 8) != 0 || std::memcmp(d.data() + sa, "FONTSTLB", 8) != 0) continue;
         const size_t glyphs = u32(d, fa + 16);
         if (fa + 60 + 16 * glyphs > fb) return false;
-        font = {fa + 60, glyphs, sa, sb};
+        font = {fa + 60, glyphs, sa, sb, fb, sa};
         return true;
     }
     return false;
@@ -168,6 +168,52 @@ std::string utf8(std::u16string_view text) {
         else out.push_back(char(0xE0 | c >> 12)), out.push_back(char(0x80 | (c >> 6 & 0x3F))), out.push_back(char(0x80 | (c & 0x3F)));
     }
     return out;
+}
+
+const GameFont::Glyph* GameFont::find(char16_t code) const {
+    const auto found = glyphs.find(code);
+    return found == glyphs.end() ? nullptr : &found->second;
+}
+
+bool read_font(std::span<const uint8_t> d, GameFont& font) {
+    PackFont where;
+    if (!find_pack_font(d, where)) return false;
+    font = {};
+    for (size_t i = 0; i < where.glyph_count; ++i) {
+        const size_t at = where.glyphs_at + 16 * i;
+        GameFont::Glyph g;
+        g.width = int32_t(u32(d, at));
+        g.left = int32_t(u32(d, at + 4));
+        g.number = u16(d, at + 10);
+        g.right = int32_t(u32(d, at + 12));
+        font.glyphs.emplace(char16_t(u16(d, at + 8)), g);
+    }
+    // The pages: u16 count, u16 1, u32 offsets, u32 sizes (from the entry's
+    // start), then each a DDS of A8R8G8B8 (bytes B, G, R, A), 512 wide.
+    const size_t t = where.pages_at, end = where.pages_end;
+    if (t + 4 > end) return false;
+    const size_t count = u16(d, t);
+    if (!count || count > 64 || t + 4 + 8 * count > end) return false;
+    for (size_t p = 0; p < count; ++p) {
+        const size_t offset = t + u32(d, t + 4 + 4 * p), size = u32(d, t + 4 + 4 * (count + p));
+        if (offset + 128 > end || offset + size > end || std::memcmp(d.data() + offset, "DDS ", 4) != 0) return false;
+        const auto le = [&](size_t at) { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8 | uint32_t(d[at + 2]) << 16 | uint32_t(d[at + 3]) << 24; };
+        const uint32_t height = le(offset + 12), width = le(offset + 16);
+        if (width != GameFont::page_w || !height || height > 4096 || 128 + size_t(width) * height * 4 > size) return false;
+        GameFont::Page page;
+        page.height = height;
+        page.rgba.resize(size_t(width) * height * 4);
+        const uint8_t* pixels = d.data() + offset + 128;
+        for (size_t i = 0; i < size_t(width) * height; ++i) {
+            page.rgba[4 * i] = pixels[4 * i + 2];
+            page.rgba[4 * i + 1] = pixels[4 * i + 1];
+            page.rgba[4 * i + 2] = pixels[4 * i];
+            page.rgba[4 * i + 3] = pixels[4 * i + 3];
+        }
+        font.pages.push_back(std::move(page));
+    }
+    font.cells_per_page = (font.pages[0].height / GameFont::cell_h) * GameFont::per_row;
+    return font.cells_per_page > 0;
 }
 
 std::span<const Replacement> story_mode_replacements() {

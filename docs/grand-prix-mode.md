@@ -53,19 +53,26 @@ settings, which the race reads when it is built:
 | +8750 | course kind: 1 standard, 2 expert |
 | +8745..+8752, +8764 | the rest of the race's settings; +8768 the menu page to return to |
 
-- **Start.** The menus' way out `8245E6B0` writes these from the menu's
-  choices. When a cup was chosen and the request is a Free Race, the hook
-  replaces the course with the cup's first and the kind with the cup's, and
-  keeps all the settings.
-- **Each race.** The race scene's update `82247528` leaves when its +164 is
-  set (1 the story's next scene, 2/3 the menus). For a cup's race the hook
-  reads every racer's place (the progress entries, +0x358) and whether it is a
+- **Each race starts at the menus' way out.** `8245E6B0` writes these from
+  the menu's choices. When a cup was chosen there (or one is under way) and
+  the request is a Free Race, the hook puts the cup's next course and its
+  kind (standard or expert) in place of the picked ones; the rest (rules,
+  laps, characters, gear) stays as the player set it. Anything that is not a
+  Free Race ends the cup.
+- **Each race ends at the results.** The race scene's update `82247528`
+  leaves when its +164 is set (1 the story's next scene, 2 the menus from the
+  results ring, 3 the main menu). For a cup's race left with 2 the hook reads
+  every racer's place (the progress entries, +0x358) and whether it is a
   computer (+0x74), and the characters from the racers' settings
-  (`[[0x83E52FDC]+4]`, 48 bytes each, +12 the character), adds the points, and
-  once the game has asked for the menus asks the scene manager for a race
-  again, with the kept settings and the next course.
-- **Standings.** Shown when the next course is asked for, they close when its
-  race starts (the plain loading's object `[0x83E52F48]` comes and goes).
+  (`[[0x83E52FDC]+4]`, 48 bytes each, +12 the character), and adds the points.
+  Left any other way, the cup ends.
+- **Why not race to race.** Asking the scene manager for the next race
+  straight from a race's end (rewriting +8740 after the race asked for the
+  menus) builds the race without what the menus set up, and the game reads
+  guest address 0x70 and stops (`GUEST_ACCESS_VIOLATION`). Each race
+  therefore goes through the menus, as the game's own Free Races do.
+- **Standings.** Shown over the menus the race goes back to; A closes them
+  and picks the course page's course, which the cup's next one then replaces.
 
 ### Story Mode (`src/font_text_patch.h`)
 
@@ -80,11 +87,40 @@ that the game does not have.
 
 ### The pages (`src/grand_prix_overlay.h`)
 
-Drawn in software like the achievements page and shown over the frame on
-their own screen layer (`ScreenLayerOwner::grand_prix`, under the
-achievements'). While a page is up the game reads no input
-(`set_input_held`). Choosing a cup says "ok" to the course page for the
-player (`nui_say_soon`), which moves on as A would.
+The cup choice, the standings and the final standings are drawn by the port
+in software and shown over the frame on their own screen layer
+(`ScreenLayerOwner::grand_prix`, under the achievements'). They are made to
+look like the game's own menus:
+
+- **Letters: the game's own font.** Every text file the game reads carries
+  its font (glyph records and glyph pages, [translation.md](translation.md)).
+  When the decompressing read `824D3B10` finishes a pack with a font, the
+  port reads its glyphs and pages (`font_text::read_font`) and keeps the font
+  with the most letters (`GrandPrixOverlay::offer_font`); the pages draw every
+  letter from its cell (23 x 34 texels, drawn at 22 px, baseline 27), tinted,
+  with a soft shadow. A letter the font lacks (say a kanji of 順位 that no menu
+  text uses) is drawn with the host's font instead (Segoe UI on Windows,
+  `overlay_canvas.h`), and so is everything until the game has read its first
+  text file. A label too wide for its place is squeezed, as the game squeezes
+  its own.
+- **Shapes: the game's style.** Bars lean right with a gloss on their upper
+  half and a light top edge, like the ring's labels; the title is a dark bar
+  from the left edge with a yellow tab, like a page name; the cups are glossy
+  ring bubbles in a white rim (yellow when picked) with a label bar; the
+  rows of the standings step to the left as the game's lists do; ranks are
+  large in gold, silver and bronze. These are drawn, not taken from the
+  game's textures: its menu parts are DXT pictures laid out by the menu code,
+  which the port would have to find and lay out again per language.
+- **Background.** The standings wait until the menus are up after a race
+  (the course page the results ring goes back to) and are drawn over them,
+  dimmed, rather than over the black loading screen.
+- **Nothing of the game is stored.** The font and the names are read from
+  the player's own files in memory while the game runs; nothing is written to
+  disk or kept in the repository.
+
+While a page is up the game reads no input (`set_input_held`). Choosing a cup
+says "ok" to the course page for the player (`nui_say_soon`), which moves on
+as A would; closing the standings between races does the same.
 
 ## Tests
 

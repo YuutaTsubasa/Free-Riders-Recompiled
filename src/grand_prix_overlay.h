@@ -2,6 +2,8 @@
 
 #include "grand_prix.h"
 
+#include <memory>
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -9,6 +11,7 @@
 #include <vector>
 
 namespace sfr {
+namespace font_text { struct GameFont; }
 // The World Grand Prix pages (Issue #479), drawn by the port over the game
 // like the achievements page (screen_overlay.h): the cup choice, the
 // standings after each race of a cup and the final standings. grand_prix.h
@@ -70,6 +73,14 @@ public:
     // The small "RB World Grand Prix" tag that says how to open the cup
     // choice, drawn while no page is up (Free Race's course page).
     void show_hint(bool shown);
+    // The game's own font, read from its text files as it loads them
+    // (font_text_patch.h): the pages draw their letters with it, and with the
+    // host's fonts until it comes or for a letter it lacks. The one with the
+    // most letters is kept.
+    void offer_font(std::shared_ptr<const font_text::GameFont> font);
+    size_t font_glyphs() const;
+    // The racers' names as the game's texts have them, by character number.
+    void set_racer_names(std::vector<std::string> names);
     Page page() const;
     // Once a present, on the game's thread: input. Returns what was chosen.
     std::optional<Answer> poll(double now);

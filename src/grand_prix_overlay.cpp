@@ -1,6 +1,7 @@
 #include "grand_prix_overlay.h"
 #include "overlay_canvas.h"
 #include "screen_overlay.h"
+#include "font_text_patch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,14 +64,17 @@ namespace {
 constexpr uint16_t pad_up = 0x0001, pad_down = 0x0002, pad_start = 0x0010, pad_back = 0x0020, pad_a = 0x1000, pad_b = 0x2000;
 constexpr int key_enter = 0x0D, key_escape = 0x1B, key_up = 0x26, key_down = 0x28;
 
-// The look of the achievements page: the game's deep blue panels with light
-// cyan edges, white text and yellow for what is picked.
-const OverlayColor panel_top = overlay_rgb(0x0E4AAE, 0.97f), panel_bottom = overlay_rgb(0x061E5C, 0.97f);
-const OverlayColor panel_edge = overlay_rgb(0x5FD2FF), header_top = overlay_rgb(0x2C8CF0), header_bottom = overlay_rgb(0x0F55BE);
-const OverlayColor row_fill = overlay_rgb(0xFFFFFF, 0.07f), row_picked_top = overlay_rgb(0x34B8F5),
-                   row_picked_bottom = overlay_rgb(0x0A6FC4), sonic_yellow = overlay_rgb(0xFFD21E);
-const OverlayColor text_white = overlay_rgb(0xFFFFFF), text_soft = overlay_rgb(0xCFE3FF), text_dim = overlay_rgb(0x8FA9D6);
-const OverlayColor gold = overlay_rgb(0xFFD21E), silver = overlay_rgb(0xD8E2EE), bronze = overlay_rgb(0xE59A52);
+// The look of the game's menus: blue bars leaning right with a gloss on
+// their upper half, white letters with a soft shadow, yellow for what is
+// picked, gold / silver / bronze for the first three.
+const OverlayColor bar_top = overlay_rgb(0x2C86EC, 0.94f), bar_bottom = overlay_rgb(0x0B3E9E, 0.94f);
+const OverlayColor picked_top = overlay_rgb(0x52D0FF), picked_bottom = overlay_rgb(0x0A78D2);
+const OverlayColor title_top = overlay_rgb(0x123A86, 0.96f), title_bottom = overlay_rgb(0x06194A, 0.96f);
+const OverlayColor gloss = overlay_rgb(0xFFFFFF, 0.22f), gloss_clear = overlay_rgb(0xFFFFFF, 0.02f);
+const OverlayColor sonic_yellow = overlay_rgb(0xFFD21E), white = overlay_rgb(0xFFFFFF), soft = overlay_rgb(0xCFE3FF);
+const OverlayColor gold = overlay_rgb(0xFFD21E), silver = overlay_rgb(0xDCE6F2), bronze = overlay_rgb(0xF0A060);
+const OverlayColor shadow = overlay_rgb(0x000A28, 0.55f);
+constexpr float page_w = 1280, page_h = 720;  // the pages' own units; scaled to the screen's height
 }  // namespace
 
 struct GrandPrixOverlay::Impl {
@@ -85,6 +89,8 @@ struct GrandPrixOverlay::Impl {
     bool hint = false;  // the "RB World Grand Prix" tag on Free Race's course page
     std::shared_ptr<const OverlayImage> hint_image;
     float hint_scale = 0;
+    std::shared_ptr<const font_text::GameFont> game_font;  // the game's own letters, once it has read them
+    std::vector<std::string> racer_names;                  // the game's own names, by character number
 
     uint16_t previous_buttons = 0;
     std::map<int, bool> previous_keys;
@@ -101,7 +107,7 @@ struct GrandPrixOverlay::Impl {
         if (fonts_loaded) return;
         fonts_loaded = true;
         fonts.load({}, {}, {});
-        if (!fonts.any()) std::cerr << "GRAND_PRIX_OVERLAY fonts=none (texts are not drawn)\n";
+        if (!fonts.any() && !game_font) std::cerr << "GRAND_PRIX_OVERLAY fonts=none (texts are not drawn)\n";
     }
     std::shared_ptr<OverlayImage> image_from(OverlayCanvas& canvas) {
         auto image = std::make_shared<OverlayImage>();
@@ -129,155 +135,214 @@ struct GrandPrixOverlay::Impl {
         std::cerr << "GRAND_PRIX_PAGE answer page=" << int(a.page) << " accepted=" << a.accepted << " cup=" << int(a.cup) << '\n';
     }
 
-    void button_glyph(OverlayCanvas& canvas, float x, float baseline, float s, const char* letter, OverlayColor color) {
-        const float r = 13 * s;
-        canvas.fill_circle(x + r, baseline - 8 * s, r, color);
-        canvas.fill_circle(x + r, baseline - 8 * s, r - 2 * s, overlay_rgb(0x0A1F4D));
-        const float lw = fonts.measure(letter, 15 * s, OverlayFonts::bold);
-        canvas.text(fonts, letter, x + r - lw / 2, baseline - 2.5f * s, 15 * s, color, OverlayFonts::bold);
-    }
-    // The panel with its header band; returns the canvas.
-    OverlayCanvas panel(float W, float H, float s, const std::string& title, const std::string& right) {
-        OverlayCanvas canvas(uint32_t(std::ceil(W * s)), uint32_t(std::ceil(H * s)));
-        canvas.fill_round_rect(0, 0, W * s, H * s, 22 * s, panel_top, panel_bottom);
-        canvas.stroke_round_rect(0, 0, W * s, H * s, 22 * s, 4 * s, panel_edge);
-        canvas.stroke_round_rect(6 * s, 6 * s, (W - 12) * s, (H - 12) * s, 17 * s, 1.5f * s, overlay_rgb(0xFFFFFF, 0.25f));
-        canvas.fill_round_rect(14 * s, 14 * s, (W - 28) * s, 66 * s, 14 * s, header_top, header_bottom);
-        canvas.fill_round_rect(26 * s, 26 * s, 10 * s, 42 * s, 4 * s, sonic_yellow);
-        const float rw = right.empty() ? 0.0f : fonts.measure(right, 26 * s, OverlayFonts::bold);
-        canvas.text(fonts, title, 50 * s, 60 * s, 32 * s, text_white, OverlayFonts::bold, (W - 110) * s - rw);
-        if (!right.empty()) canvas.text(fonts, right, (W - 36) * s - rw, 58 * s, 26 * s, sonic_yellow, OverlayFonts::bold);
-        return canvas;
-    }
-    void footer(OverlayCanvas& canvas, float H, float s, const char* a_text, const char* b_text) {
-        const float fy = H - 22;
-        float fx = 34;
-        button_glyph(canvas, fx * s, fy * s, s, "A", overlay_rgb(0x5BD13B));
-        fx += 34;
-        fx += canvas.text(fonts, a_text, fx * s, fy * s, 19 * s, text_white) / s + 28;
-        if (b_text) {
-            button_glyph(canvas, fx * s, fy * s, s, "B", overlay_rgb(0xF04040));
-            fx += 34;
-            canvas.text(fonts, b_text, fx * s, fy * s, 19 * s, text_white);
-        }
+    // Text in the game's own letters (its font as its files carry it); a
+    // letter the font lacks comes from the host's fonts. Too wide for
+    // max_width, it is squeezed, as the game squeezes its labels. Returns the
+    // width; with canvas null it only measures.
+    float text(OverlayCanvas* canvas, std::string_view utf8, float x, float baseline, float pixels, OverlayColor color,
+               float max_width = 0, bool with_shadow = true) {
+        const std::u16string letters = font_text::utf16(utf8);
+        const font_text::GameFont* font = game_font.get();
+        const float k = pixels / font_text::GameFont::size;
+        const auto advance_of = [&](char16_t c) -> float {
+            if (c == u' ') return pixels * 0.3f;
+            if (font)
+                if (const auto* g = font->find(c); g && g->width > 0) return float(g->left + g->width + g->right) * k;
+            return fonts.measure(font_text::utf8(std::u16string(1, c)), pixels, OverlayFonts::bold);
+        };
+        float total = 0;
+        for (const char16_t c : letters) total += advance_of(c);
+        if (!canvas) return max_width > 0 ? (std::min)(total, max_width) : total;
+        const float squeeze = max_width > 0 && total > max_width ? max_width / total : 1.0f;
+        const auto pass = [&](float dx, float dy, OverlayColor tint) {
+            float pen = x + dx;
+            for (const char16_t c : letters) {
+                const float advance = advance_of(c) * squeeze;
+                const auto* found = font ? font->find(c) : nullptr;
+                const auto* g = found && found->width > 0 ? found : nullptr;  // an empty cell: the host's letter
+                if (g) {
+                    const uint32_t page = g->number / font->cells_per_page, cell = g->number % font->cells_per_page;
+                    if (page < font->pages.size()) {
+                        const auto& p = font->pages[page];
+                        const float sx = float(cell % font_text::GameFont::per_row * font_text::GameFont::cell_w);
+                        const float sy = float(cell / font_text::GameFont::per_row * font_text::GameFont::cell_h);
+                        // Ink starts one texel into its cell, `left` after the pen.
+                        const float cx = pen + float(g->left - 1) * k * squeeze;
+                        const float cy = baseline + dy - font_text::GameFont::baseline * k;
+                        canvas->draw_tinted(p.rgba.data(), font_text::GameFont::page_w, p.height, sx, sy,
+                                            float(font_text::GameFont::cell_w), float(font_text::GameFont::cell_h), cx, cy,
+                                            font_text::GameFont::cell_w * k * squeeze, font_text::GameFont::cell_h * k, tint);
+                    }
+                } else if (!g && c != u' ') {
+                    canvas->text(fonts, font_text::utf8(std::u16string(1, c)), pen, baseline + dy, pixels, tint, OverlayFonts::bold);
+                }
+                pen += advance;
+            }
+        };
+        if (with_shadow) pass(0.08f * pixels, 0.08f * pixels, shadow);
+        pass(0, 0, color);
+        return total * squeeze;
     }
 
-    static constexpr float choice_w = 760, choice_h = 380;
+    // A bar of the game's menus: leaning, gloss on its upper half.
+    void bar(OverlayCanvas& c, float x, float y, float w, float h, float s, bool picked) {
+        const float slant = h * 0.36f;
+        if (picked) c.fill_slanted((x - 3) * s, (y - 3) * s, (w + 6) * s, (h + 6) * s, (slant + 2) * s, sonic_yellow, sonic_yellow);
+        c.fill_slanted(x * s, y * s, w * s, h * s, slant * s, picked ? picked_top : bar_top, picked ? picked_bottom : bar_bottom);
+        const float gh = h * 0.46f;
+        c.fill_slanted((x + slant * (1 - gh / h) + 2) * s, (y + 2) * s, (w - slant * (1 - gh / h) - 4) * s, gh * s,
+                       (slant * gh / h) * s, gloss, gloss_clear);
+        // A thin light line along the top edge.
+        c.fill_slanted((x + slant) * s, y * s, (w - slant) * s, 2 * s, 0.7f * s, overlay_rgb(0xFFFFFF, 0.55f),
+                       overlay_rgb(0xFFFFFF, 0.25f));
+    }
+    // The page's title: a dark bar from the left edge with a yellow tab, as
+    // the game's page names.
+    void title(OverlayCanvas& c, float s, const std::string& left, const std::string& right) {
+        c.fill_slanted(-20 * s, 34 * s, 760 * s, 64 * s, 24 * s, title_top, title_bottom);
+        c.fill_slanted(-20 * s, 34 * s, 760 * s, 3 * s, 1 * s, overlay_rgb(0x5FD2FF), overlay_rgb(0x5FD2FF));
+        c.fill_slanted(48 * s, 46 * s, 12 * s, 40 * s, 14 * s, sonic_yellow, overlay_rgb(0xF0A000));
+        text(&c, left, 78 * s, 80 * s, 34 * s, white, 620 * s);
+        if (!right.empty()) {
+            const float w = text(nullptr, right, 0, 0, 28 * s, white) / s + 70;
+            c.fill_slanted((page_w - w + 20) * s, 44 * s, (w + 10) * s, 46 * s, 16 * s, bar_top, bar_bottom);
+            text(&c, right, (page_w - w + 50) * s, 77 * s, 28 * s, sonic_yellow);
+        }
+    }
+    // A controller button as the game draws its prompts: a coloured disc.
+    void button(OverlayCanvas& c, float x, float baseline, float s, const char* letter, OverlayColor color) {
+        const float r = 17 * s, cy = baseline - 10 * s;
+        c.fill_circle(x + r, cy, r + 2 * s, white);
+        c.fill_circle(x + r, cy, r, color);
+        c.fill_circle(x + r, cy - r * 0.35f, r * 0.6f, overlay_rgb(0xFFFFFF, 0.25f));
+        const float lw = text(nullptr, letter, 0, 0, 22 * s, white);
+        text(&c, letter, x + r - lw / 2, cy + 8 * s, 22 * s, white);
+    }
+    void prompts(OverlayCanvas& c, float s, const char* a_text, const char* b_text) {
+        const float y = page_h - 34;
+        float x = 70;
+        c.fill_slanted(-20 * s, (y - 36) * s, 560 * s, 52 * s, 18 * s, title_top, title_bottom);
+        button(c, x * s, y * s, s, "A", overlay_rgb(0x3FAE2A));
+        x += 44;
+        x += text(&c, a_text, x * s, y * s, 26 * s, white) / s + 36;
+        if (b_text) {
+            button(c, x * s, y * s, s, "B", overlay_rgb(0xD83030));
+            x += 44;
+            text(&c, b_text, x * s, y * s, 26 * s, white);
+        }
+    }
+    // A ring bubble of the game's menus: a glossy disc in a white rim.
+    void bubble(OverlayCanvas& c, float cx, float cy, float r, float s, OverlayColor fill, OverlayColor rim, const char* mark) {
+        c.fill_circle(cx * s, (cy + 4) * s, (r + 6) * s, overlay_rgb(0x000A28, 0.35f));
+        c.fill_circle(cx * s, cy * s, (r + 6) * s, rim);
+        c.fill_circle(cx * s, cy * s, r * s, fill);
+        c.fill_circle(cx * s, (cy - r * 0.38f) * s, r * 0.62f * s, overlay_rgb(0xFFFFFF, 0.28f));
+        const float px = r * 0.8f;
+        const float mw = text(nullptr, mark, 0, 0, px * s, white);
+        text(&c, mark, cx * s - mw / 2, (cy + px * 0.36f) * s, px * s, white);
+    }
+
     std::shared_ptr<const OverlayImage> compose_choice(float s) {
         ensure_fonts();
         const GrandPrixTexts& t = grand_prix_texts(language);
-        OverlayCanvas canvas = panel(choice_w, choice_h, s, t.title, "");
+        OverlayCanvas c(uint32_t(std::ceil(page_w * s)), uint32_t(std::ceil(page_h * s)));
+        title(c, s, t.title, "");
+        // The description box, as the game's own at the top left of a page.
+        c.fill_round_rect(64 * s, 132 * s, 560 * s, 120 * s, 16 * s, overlay_rgb(0xFFFFFF));
+        c.fill_round_rect(70 * s, 138 * s, 548 * s, 108 * s, 12 * s, overlay_rgb(0x1E6AE0), overlay_rgb(0x0C3FA8));
+        const char* about = selected ? t.expert_about : t.standard_about;
+        text(&c, about, 96 * s, 200 * s, 26 * s, white, 500 * s);
         const char* names[] = {t.standard_cup, t.expert_cup};
-        const char* about[] = {t.standard_about, t.expert_about};
+        const OverlayColor fills[] = {overlay_rgb(0xF2B400), overlay_rgb(0xE23A3A)};
         for (int k = 0; k < 2; ++k) {
-            const float x = 22, y = 100 + float(k) * 112, w = choice_w - 44, h = 100;
-            if (k == selected) {
-                canvas.fill_round_rect(x * s, y * s, w * s, h * s, 14 * s, row_picked_top, row_picked_bottom);
-                canvas.stroke_round_rect(x * s, y * s, w * s, h * s, 14 * s, 3 * s, sonic_yellow);
-            } else {
-                canvas.fill_round_rect(x * s, y * s, w * s, h * s, 14 * s, row_fill);
-            }
-            // A cup: a yellow disc for standard, a red one for expert.
-            const float cx = x + 52, cy = y + h / 2;
-            canvas.fill_circle(cx * s, cy * s, 32 * s, overlay_rgb(0x03123A, 0.9f));
-            canvas.fill_circle(cx * s, cy * s, 26 * s, k == 0 ? gold : overlay_rgb(0xF04848));
-            const char* mark = k == 0 ? "8" : "EX";
-            const float mw = fonts.measure(mark, 24 * s, OverlayFonts::bold);
-            canvas.text(fonts, mark, cx * s - mw / 2, (cy + 9) * s, 24 * s, overlay_rgb(0x0A1F4D), OverlayFonts::bold);
-            canvas.text(fonts, names[k], (x + 104) * s, (y + 44) * s, 30 * s, k == selected ? text_white : text_soft,
-                        OverlayFonts::bold, (w - 124) * s);
-            canvas.text(fonts, about[k], (x + 104) * s, (y + 78) * s, 19 * s, k == selected ? text_soft : text_dim,
-                        OverlayFonts::regular, (w - 124) * s);
+            const bool on = k == selected;
+            const float cy = 330 + float(k) * 170, cx = 760, r = on ? 74.0f : 56.0f;
+            // Its label: a bar leaning from under the bubble, as the ring's.
+            bar(c, cx + r - 20, cy + 6, 400, 50, s, on);
+            text(&c, names[k], (cx + r + 30) * s, (cy + 44) * s, 30 * s, on ? white : soft, 330 * s);
+            bubble(c, cx, cy, r, s, fills[k], on ? sonic_yellow : white, k == 0 ? "8" : "EX");
         }
-        footer(canvas, choice_h, s, t.choose, t.cancel);
-        return image_from(canvas);
+        prompts(c, s, t.choose, t.cancel);
+        return image_from(c);
     }
 
-    static constexpr float table_w = 1040, table_h = 640;
     std::shared_ptr<const OverlayImage> compose_standings(float s, bool final) {
         ensure_fonts();
         const GrandPrixTexts& t = grand_prix_texts(language);
+        OverlayCanvas c(uint32_t(std::ceil(page_w * s)), uint32_t(std::ceil(page_h * s)));
         const std::string cup = standings.cup() == grand_prix::Cup::expert ? t.expert_cup : t.standard_cup;
         char race[64];
         std::snprintf(race, sizeof race, t.race_of, unsigned(standings.races()), unsigned(standings.race_count()));
-        OverlayCanvas canvas = panel(table_w, table_h, s, std::string(t.title) + "  -  " + cup, final ? t.final_standings : race);
-        // The column heads.
-        const float heads = 106;
-        canvas.text(fonts, final ? t.final_standings : t.standings, 40 * s, heads * s, 20 * s, text_dim, OverlayFonts::bold);
+        title(c, s, std::string(t.title) + "  " + cup, final ? t.final_standings : race);
         const auto table = standings.table();
-        const float rows_top = 118, row_h = 54, gap = 4;
         // The first eight (those a race gives points), and the player in the
         // last row when further down.
         std::vector<size_t> rows;
         for (size_t i = 0; i < table.size() && i < 8; ++i) rows.push_back(i);
         for (size_t i = 8; i < table.size(); ++i)
             if (table[i].player && !rows.empty()) rows.back() = i;
+        const float top = 128, row_h = 56, gap = 7;
         for (size_t row = 0; row < rows.size(); ++row) {
             const size_t i = rows[row];
             const grand_prix::Standing& r = table[i];
-            const float x = 22, y = rows_top + float(row) * (row_h + gap), w = table_w - 44;
+            // Each row a step further right, as the game's lists lean.
+            const float y = top + float(row) * (row_h + gap), x = 150 - float(row) * 8, w = 1000;
+            bar(c, x, y, w, row_h, s, r.player);
+            const float base = y + row_h * 0.74f;
+            // The rank, large, in medal colours.
+            const OverlayColor medal = i == 0 ? gold : i == 1 ? silver : i == 2 ? bronze : white;
+            text(&c, grand_prix_place_text(uint32_t(i), language), (x + 34) * s, (base + 4) * s, 40 * s, medal, 96 * s);
+            // The name, and the player's tag.
+            const float nx = x + 160;
+            const float nw = text(&c, racer_name(r.character), nx * s, base * s, 30 * s, white, 300 * s);
             if (r.player) {
-                canvas.fill_round_rect(x * s, y * s, w * s, row_h * s, 12 * s, row_picked_top, row_picked_bottom);
-                canvas.stroke_round_rect(x * s, y * s, w * s, row_h * s, 12 * s, 3 * s, sonic_yellow);
-            } else {
-                canvas.fill_round_rect(x * s, y * s, w * s, row_h * s, 12 * s, row_fill);
-            }
-            // Rank in a disc: gold, silver, bronze for the first three.
-            const OverlayColor medal = i == 0 ? gold : i == 1 ? silver : i == 2 ? bronze : overlay_rgb(0x03123A, 0.9f);
-            const float cx = x + 34, cy = y + row_h / 2;
-            canvas.fill_circle(cx * s, cy * s, 20 * s, medal);
-            char rank[8];
-            std::snprintf(rank, sizeof rank, "%u", unsigned(i + 1));
-            const float rw = fonts.measure(rank, 22 * s, OverlayFonts::bold);
-            canvas.text(fonts, rank, cx * s - rw / 2, (cy + 8) * s, 22 * s, i < 3 ? overlay_rgb(0x0A1F4D) : text_white,
-                        OverlayFonts::bold);
-            // Name, and the player's tag.
-            const float nx = x + 72;
-            const float nw = canvas.text(fonts, grand_prix_character_name(r.character), nx * s, (cy + 9) * s, 26 * s, text_white,
-                                         OverlayFonts::bold, 330 * s);
-            if (r.player) {
-                const float tw = fonts.measure(t.you, 15 * s, OverlayFonts::bold);
-                const float tx = nx * s + nw + 12 * s;
-                canvas.fill_round_rect(tx, (cy - 12) * s, tw + 14 * s, 24 * s, 8 * s, sonic_yellow);
-                canvas.text(fonts, t.you, tx + 7 * s, (cy + 6) * s, 15 * s, overlay_rgb(0x0A1F4D), OverlayFonts::bold);
+                const float tw = text(nullptr, t.you, 0, 0, 20 * s, white);
+                const float tx = nx * s + nw + 14 * s;
+                c.fill_slanted(tx, (y + 14) * s, tw + 26 * s, 28 * s, 8 * s, sonic_yellow, overlay_rgb(0xF0A000));
+                text(&c, t.you, tx + 12 * s, (y + 35) * s, 20 * s, overlay_rgb(0x0A1F4D), 0, false);
             }
             // The latest race: its place and points.
-            const std::string place = grand_prix_place_text(r.last_place, language);
-            canvas.text(fonts, place, 560 * s, (cy + 8) * s, 22 * s, text_soft, OverlayFonts::regular);
+            text(&c, grand_prix_place_text(r.last_place, language), (x + 520) * s, base * s, 24 * s, soft);
             char gained[32];
             std::snprintf(gained, sizeof gained, "+%u", unsigned(r.last_points));
-            canvas.text(fonts, gained, 680 * s, (cy + 8) * s, 22 * s, r.last_points ? sonic_yellow : text_dim, OverlayFonts::bold);
+            text(&c, gained, (x + 630) * s, base * s, 26 * s, r.last_points ? sonic_yellow : soft);
             // The total.
             char total[32];
             std::snprintf(total, sizeof total, "%u", unsigned(r.points));
-            const float pw = fonts.measure(t.points, 18 * s, OverlayFonts::regular);
-            const float right = (x + w - 22) * s;
-            canvas.text(fonts, t.points, right - pw, (cy + 8) * s, 18 * s, text_soft, OverlayFonts::regular);
-            const float tw = fonts.measure(total, 30 * s, OverlayFonts::bold);
-            canvas.text(fonts, total, right - pw - 8 * s - tw, (cy + 10) * s, 30 * s, text_white, OverlayFonts::bold);
+            const float pw = text(nullptr, t.points, 0, 0, 20 * s, soft);
+            const float right = (x + w - 50) * s;
+            text(&c, t.points, right - pw, base * s, 20 * s, soft);
+            const float tw = text(nullptr, total, 0, 0, 38 * s, white);
+            text(&c, total, right - pw - 10 * s - tw, (base + 2) * s, 38 * s, white);
         }
-        footer(canvas, table_h, s, final ? t.finish : t.next_race, nullptr);
-        return image_from(canvas);
+        prompts(c, s, final ? t.finish : t.next_race, nullptr);
+        return image_from(c);
     }
 
-    static constexpr float hint_w = 330, hint_h = 52;
+    std::string racer_name(uint32_t character) const {
+        if (character < racer_names.size() && !racer_names[character].empty()) return racer_names[character];
+        return grand_prix_character_name(character);
+    }
+
+    static constexpr float hint_w = 360, hint_h = 56;
     std::shared_ptr<const OverlayImage> compose_hint(float s) {
         ensure_fonts();
-        OverlayCanvas canvas(uint32_t(std::ceil(hint_w * s)), uint32_t(std::ceil(hint_h * s)));
-        canvas.fill_round_rect(0, 0, hint_w * s, hint_h * s, 16 * s, panel_top, panel_bottom);
-        canvas.stroke_round_rect(0, 0, hint_w * s, hint_h * s, 16 * s, 3 * s, panel_edge);
+        OverlayCanvas c(uint32_t(std::ceil(hint_w * s)), uint32_t(std::ceil(hint_h * s)));
+        c.fill_slanted(0, 4 * s, hint_w * s, (hint_h - 8) * s, 16 * s, title_top, title_bottom);
+        c.fill_slanted(0, 4 * s, hint_w * s, 2 * s, 1 * s, overlay_rgb(0x5FD2FF), overlay_rgb(0x5FD2FF));
         // The RB button: a rounded tab, as the controller's.
-        canvas.fill_round_rect(14 * s, 12 * s, 48 * s, 28 * s, 10 * s, overlay_rgb(0xDDE6F2));
-        const float bw = fonts.measure("RB", 17 * s, OverlayFonts::bold);
-        canvas.text(fonts, "RB", (38 * s) - bw / 2, 32 * s, 17 * s, overlay_rgb(0x0A1F4D), OverlayFonts::bold);
-        canvas.text(fonts, grand_prix_texts(language).title, 74 * s, 34 * s, 22 * s, text_white, OverlayFonts::bold, (hint_w - 88) * s);
-        return image_from(canvas);
+        c.fill_round_rect(22 * s, 14 * s, 54 * s, 30 * s, 11 * s, white);
+        c.fill_round_rect(24 * s, 16 * s, 50 * s, 26 * s, 9 * s, overlay_rgb(0x5A6878), overlay_rgb(0x2A3440));
+        const float bw = text(nullptr, "RB", 0, 0, 20 * s, white);
+        text(&c, "RB", 49 * s - bw / 2, 37 * s, 20 * s, white);
+        text(&c, grand_prix_texts(language).title, 90 * s, 39 * s, 26 * s, white, (hint_w - 120) * s);
+        return image_from(c);
     }
 
     std::vector<ScreenLayer> layers(float vw, float vh) {
         std::vector<ScreenLayer> out;
         if (vw <= 0 || vh <= 0) return out;
-        const float u = vh / 720.0f;
+        const float u = vh / page_h;
         const float wanted = std::clamp(std::round(u * 4.0f) / 4.0f, 0.5f, 2.0f);
         if (wanted > scale) scale = wanted;
         if (page == Page::none) {
@@ -287,25 +352,26 @@ struct GrandPrixOverlay::Impl {
                 hint_image = compose_hint(scale);
             }
             // Bottom left, clear of the ring and of the description box.
-            out.push_back({hint_image, 40 * u, vh - (hint_h + 34) * u, hint_w * u, hint_h * u, 1.0f});
+            out.push_back({hint_image, 0, vh - (hint_h + 30) * u, hint_w * u, hint_h * u, 1.0f});
             return out;
         }
         if (!dim_image) {
             auto dim = std::make_shared<OverlayImage>();
             dim->width = dim->height = 1;
-            dim->rgba = {0, 0, 0, 150};
+            dim->rgba = {0, 5, 30, 175};  // premultiplied: the menus stay visible behind
             dim->id = next_image++;
             dim_image = dim;
         }
         out.push_back({dim_image, 0, 0, vw, vh, 1.0f});
         std::ostringstream key;
-        key << scale << ':' << int(page) << ':' << selected << ':' << standings.races();
+        key << scale << ':' << int(page) << ':' << selected << ':' << standings.races() << ':' << (game_font ? 1 : 0);
         if (!page_image || key.str() != page_key) {
             page_key = key.str();
             page_image = page == Page::choose_cup ? compose_choice(scale) : compose_standings(scale, page == Page::final_standings);
         }
-        const float w = (page == Page::choose_cup ? choice_w : table_w) * u, h = (page == Page::choose_cup ? choice_h : table_h) * u;
-        out.push_back({page_image, (vw - w) / 2, (vh - h) / 2, w, h, 1.0f});
+        // The page keeps its 16:9 shape, centred (wider screens show more menu at the sides).
+        const float w = page_w * u, h = page_h * u;
+        out.push_back({page_image, (vw - w) / 2, 0, w, h, 1.0f});
         return out;
     }
 };
@@ -347,6 +413,26 @@ void GrandPrixOverlay::close() {
     if (impl_->page == Page::none) return;
     impl_->finish({impl_->page, false, grand_prix::Cup::none});
     impl_->answer.reset();
+}
+
+size_t GrandPrixOverlay::font_glyphs() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->game_font ? impl_->game_font->glyphs.size() : 0;
+}
+
+void GrandPrixOverlay::offer_font(std::shared_ptr<const font_text::GameFont> font) {
+    std::lock_guard lock(impl_->mutex);
+    if (!font || (impl_->game_font && impl_->game_font->glyphs.size() >= font->glyphs.size())) return;
+    impl_->game_font = std::move(font);
+    impl_->hint_image.reset();
+    impl_->page_key.clear();
+    std::cerr << "GRAND_PRIX_OVERLAY game_font glyphs=" << impl_->game_font->glyphs.size() << " pages=" << impl_->game_font->pages.size() << '\n';
+}
+
+void GrandPrixOverlay::set_racer_names(std::vector<std::string> names) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->racer_names = std::move(names);
+    impl_->page_key.clear();
 }
 
 void GrandPrixOverlay::show_hint(bool shown) {
