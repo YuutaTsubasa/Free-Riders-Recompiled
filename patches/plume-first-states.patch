@@ -1,0 +1,59 @@
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index cccf533..8146402 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -1925,6 +1925,10 @@ namespace plume {
+             const RenderBufferBarrier &bufferBarrier = bufferBarriers[i];
+             D3D12Buffer *interfaceBuffer = static_cast<D3D12Buffer *>(bufferBarrier.buffer);
+             D3D12_RESOURCE_STATES stateBefore = interfaceBuffer->resourceStates;
++            if (firstStates != nullptr) {
++                firstStates->push_back({ interfaceBuffer, false, uint32_t(stateBefore) });
++            }
++
+             D3D12_RESOURCE_STATES stateAfter = toBufferState(stages, bufferBarrier.accessBits, interfaceBuffer->desc.flags);
+             if (makeBarrier(interfaceBuffer->d3d, stateBefore, stateAfter, interfaceBuffer->desc.flags & bufferUAVMask, resourceBarrier)) {
+                 barrierVector.emplace_back(resourceBarrier);
+@@ -1938,6 +1942,10 @@ namespace plume {
+             const RenderTextureBarrier &textureBarrier = textureBarriers[i];
+             D3D12Texture *interfaceTexture = static_cast<D3D12Texture *>(textureBarrier.texture);
+             D3D12_RESOURCE_STATES stateBefore = interfaceTexture->resourceStates;
++            if (firstStates != nullptr) {
++                firstStates->push_back({ interfaceTexture, true, uint32_t(stateBefore) });
++            }
++
+             D3D12_RESOURCE_STATES stateAfter = toTextureState(stages, textureBarrier.layout, interfaceTexture->desc.flags);
+             bool madeBarrier = makeBarrier(interfaceTexture->d3d, stateBefore, stateAfter, interfaceTexture->desc.flags & RenderTextureFlag::UNORDERED_ACCESS, resourceBarrier);
+             interfaceTexture->resourceStates = stateAfter;
+diff --git a/plume_render_interface.h b/plume_render_interface.h
+index 1c69c35..c14572f 100644
+--- a/plume_render_interface.h
++++ b/plume_render_interface.h
+@@ -112,6 +112,13 @@ namespace plume {
+     };
+ 
+     struct RenderCommandList {
++        // When set, barriers() appends each resource's state before every
++        // transition it makes (Vulkan: a texture's RenderTextureLayout; D3D12:
++        // a texture's or buffer's D3D12_RESOURCE_STATES), so a list that is run
++        // again can first be given back the states it began with.
++        struct FirstState { void *resource; bool texture; uint32_t state; };
++        std::vector<FirstState> *firstStates = nullptr;
++
+         virtual ~RenderCommandList() { }
+         virtual void begin() = 0;
+         virtual void end() = 0;
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 1a25745..735a3bb 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -2976,6 +2976,10 @@ namespace plume {
+             imageMemoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; // TODO
+             imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+             imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++            if (firstStates != nullptr) {
++                firstStates->push_back({ interfaceTexture, true, uint32_t(interfaceTexture->textureLayout) });
++            }
++
+             imageMemoryBarrier.oldLayout = toImageLayout(interfaceTexture->textureLayout);
+             imageMemoryBarrier.newLayout = toImageLayout(textureBarrier.layout);
+             imageMemoryBarrier.subresourceRange.levelCount = interfaceTexture->desc.mipLevels;

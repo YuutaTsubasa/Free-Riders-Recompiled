@@ -122,11 +122,54 @@ Dolphin Resort, Windows D3D12, `tailsmachine`:
   one in 10-18% of them (refreshes rarely fall on a real frame), each real
   frame held about 18.4 ms (one logic step plus the margin).
 
+## Step 5: running a recorded frame again (2026-12-15)
+
+His core draws a blended image by running the previous real frame's
+recorded render list again, after writing blended values over its constant
+buffers ("re-execute", `device.cpp`): nothing is recorded twice. The same
+works here on D3D12 and Vulkan, since a Plume list is begun without
+"one time" use and can be submitted again once the GPU is done with it.
+Two things stand in the way:
+
+- **Resource states.** A list's barriers name the state each texture is in
+  before them, but after a run the textures are in the states the list
+  leaves them in. `patches/plume-first-states.patch` lets a list note each
+  texture's state before every transition; before a run, a small list moves
+  each texture back to the first state noted for it (D3D12: textures only,
+  buffers fall back to COMMON after every submission anyway).
+- **The list must stay intact.** Its upload ring, descriptor sets and
+  released texture slots have to outlive its last run, and the swap-chain
+  copy and overlays must not be in it.
+
+`SFR_INTERP_REPLAY=<n>` (1-8, present thread, D3D12 and Vulkan) is this
+step's experiment: during the race proper each frame's list is submitted
+and waited for, then run n more times unchanged before the present's own
+work (the copy to the window and the overlays) is recorded into a fresh
+list. Every 5 s of racing it logs
+
+`INTERP_REPLAY frames= runs= first_ms= run_ms= restored=`
+
+(the first run and each further run, submit to completion, and how many
+textures went back to their first state). Running a frame again must give
+the same image; whatever changes shows which passes read what they wrote
+earlier in the frame.
+
+First measurement (2026-12-16, Windows, D3D12, RTX 4090, Dolphin Resort,
+`SFR_INTERP_REPLAY=1`): the frame's list took 1.8-3.1 ms from submit to
+done and running it again 1.5-2.9 ms, about the same; no texture needed its
+state given back (`restored=0.0`: on D3D12 every texture the list moves ends
+where it began). The race ran at full speed. Its screenshots show the same
+scene, drawn correctly; they differ from a normal run by a few hundredths of
+a second of race time, since each frame now waits for the GPU twice before
+it is shown.
+
 ## Next steps
 
-1. Presenting real frames at the pacer's display times (one logic frame
-   late) on a display over 61 Hz.
-2. Re-running a frame's recorded list with blended constants (Vulkan, D3D12;
-   D3D11 keeps real frames).
-3. Blending live, then a launcher setting. It is on by default in his core;
-   ours will follow once it is measured on the Thor, Mac and Windows.
+1. Keeping a race frame's list, ring and slots until the next real frame
+   has been shown, and running it again at the pacer's times (three upload
+   rings instead of two).
+2. Writing the blended constants into the kept ring before each run
+   (`frame_blend.*`), with his fallback to the real frame.
+3. Presenting at the pacer's display times on a display over 61 Hz; then
+   measuring on the Thor, Mac and Windows, and a launcher setting (on by
+   default in his core).
