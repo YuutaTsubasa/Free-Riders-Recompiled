@@ -4,6 +4,7 @@
 #include "render_scale.h"
 #include "window_resize.h"
 #include "consecutive_failures.h"
+#include <unordered_set>
 #include <functional>
 
 #include "native_graphics.h"
@@ -1085,6 +1086,29 @@ struct NativePresentation::Impl {
     // thread is done with them) copies it to the one present_frame reads.
     std::unique_ptr<sfr::pacing::PacingProbe> pacing_probe;
     bool probe_racing_next = false, probe_racing = false;
+    // SFR_INTERP_REPLAY=<n> (docs/frame-interpolation.md, step 5): a race
+    // frame's list runs n more times, unchanged, before it is shown, which
+    // measures what running a recorded frame again costs (the way blended
+    // images will be drawn) and shows whether it draws the same image. The
+    // present thread on D3D12 and Vulkan only. The list notes each texture's
+    // state before its first transition (patches/plume-first-states.patch);
+    // a small list gives those states back before each run.
+    static uint32_t replay_count() {
+        static const uint32_t count = [] {
+            const char* const text = std::getenv("SFR_INTERP_REPLAY");
+            const long value = text && *text ? std::strtol(text, nullptr, 10) : 0;
+            return uint32_t(value > 0 && value <= 8 ? value : 0);
+        }();
+        return count;
+    }
+    std::vector<plume::RenderCommandList::FirstState> first_states;
+    struct ReplayLog {
+        uint64_t frames = 0, runs = 0, restored = 0;
+        double first_ms = 0, runs_ms = 0;
+        std::chrono::steady_clock::time_point since{};
+    } replay_log;
+    size_t restore_first_states(plume::RenderCommandList& list);
+    void replay_frame();
     uint64_t probe_frame = 0;
     std::atomic<double> probe_hz{0};
     std::chrono::steady_clock::time_point probe_hz_at{};
@@ -1260,6 +1284,8 @@ struct NativePresentation::Impl {
     }
     void start_list() {
         command_list->begin();
+        command_list->firstStates = replay_count() ? &first_states : nullptr;
+        first_states.clear();
         list_begun = true;
         if (gpu_timing())
             if (auto* list = vulkan_list()) list->renderPassesBegun = list->renderPassesClearing = 0;
@@ -2749,8 +2775,109 @@ void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture
 // the guest's thread has already gone on to the next frame (it waited for the
 // frame in flight and submitted the uploads). False: nothing was shown and
 // the window is not touched further this time.
+// The textures the frame's list moved get back the states it found them in
+// (each one's first noted state), as the run's own barriers expect; the
+// tracked state stays the one the run leaves them in.
+size_t NativePresentation::Impl::restore_first_states(plume::RenderCommandList& list) {
+    std::unordered_set<void*> seen;
+    size_t restored = 0;
+    if (graphics->backend() == GraphicsBackend::vulkan) {
+        std::vector<plume::RenderTextureBarrier> barriers;
+        std::vector<std::pair<plume::VulkanTexture*, std::pair<plume::RenderTextureLayout, plume::RenderBarrierStages>>> ends;
+        for (const auto& first : first_states) {
+            if (!first.texture || !seen.insert(first.resource).second) continue;
+            auto* texture = static_cast<plume::VulkanTexture*>(first.resource);
+            const auto layout = plume::RenderTextureLayout(first.state);
+            // From UNDEFINED the run's own barrier is valid whatever it finds.
+            if (layout == texture->textureLayout || layout == plume::RenderTextureLayout::UNKNOWN) continue;
+            ends.push_back({texture, {texture->textureLayout, texture->barrierStages}});
+            barriers.emplace_back(texture, layout);
+        }
+        if (!barriers.empty()) list.barriers(plume::RenderBarrierStage::ALL, barriers.data(), uint32_t(barriers.size()));
+        for (const auto& [texture, end] : ends) {
+            texture->textureLayout = end.first;
+            texture->barrierStages = end.second;
+        }
+        restored = barriers.size();
+    }
+#ifdef _WIN32
+    else if (graphics->backend() == GraphicsBackend::d3d12) {
+        // Textures only: buffers decay to COMMON after each submission, as
+        // they did before the first run.
+        std::vector<D3D12_RESOURCE_BARRIER> barriers;
+        for (const auto& first : first_states) {
+            if (!first.texture || !seen.insert(first.resource).second) continue;
+            const auto* texture = static_cast<const plume::D3D12Texture*>(first.resource);
+            const auto state = D3D12_RESOURCE_STATES(first.state);
+            if (state == texture->resourceStates) continue;
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barrier.Transition.pResource = texture->d3d;
+            barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            barrier.Transition.StateBefore = texture->resourceStates;
+            barrier.Transition.StateAfter = state;
+            barriers.push_back(barrier);
+        }
+        if (!barriers.empty())
+            static_cast<plume::D3D12CommandList&>(list).d3d->ResourceBarrier(UINT(barriers.size()), barriers.data());
+        restored = barriers.size();
+    }
+#endif
+    return restored;
+}
+
+// SFR_INTERP_REPLAY: the frame's list is submitted and waited for, then run
+// again after the states are given back; the present's own work follows in
+// a fresh list. Logged every 5 s of racing. The present thread waits for
+// the GPU itself (wait_for hands its waits to the guest thread's wrapper).
+void NativePresentation::Impl::replay_frame() {
+    if (!replay_count() || !probe_racing || !list_begun) return;
+    const auto backend = graphics->backend();
+    if (backend != GraphicsBackend::vulkan && backend != GraphicsBackend::d3d12) return;
+    using clock = std::chrono::steady_clock;
+    const auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    command_list->firstStates = nullptr;
+    end_list();
+    const auto start = clock::now();
+    {
+        const plume::RenderCommandList* lists[] = {command_list.get()};
+        graphics->queue().executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, fence.get());
+        graphics->queue().waitForCommandFence(fence.get());
+    }
+    const auto first_done = clock::now();
+    size_t restored = 0;
+    for (uint32_t run = 0; run < replay_count(); ++run) {
+        spare_list->firstStates = nullptr;
+        spare_list->begin();
+        restored = restore_first_states(*spare_list);
+        spare_list->end();
+        const plume::RenderCommandList* lists[] = {spare_list.get(), command_list.get()};
+        graphics->queue().executeCommandLists(lists, 2, nullptr, 0, nullptr, 0, fence.get());
+        graphics->queue().waitForCommandFence(fence.get());
+    }
+    const auto runs_done = clock::now();
+    command_list->begin();
+    list_begun = true;
+    auto& log = replay_log;
+    if (log.since == clock::time_point{}) log.since = start;
+    ++log.frames;
+    log.runs += replay_count();
+    log.restored += restored;
+    log.first_ms += ms(first_done - start);
+    log.runs_ms += ms(runs_done - first_done);
+    if (runs_done - log.since >= std::chrono::seconds(5)) {
+        const double frames = double(log.frames);
+        std::fprintf(stderr, "INTERP_REPLAY frames=%llu runs=%u first_ms=%.3f run_ms=%.3f restored=%.1f\n",
+                     static_cast<unsigned long long>(log.frames), replay_count(), log.first_ms / frames,
+                     log.runs_ms / double(log.runs), double(log.restored) / frames);
+        log = {};
+        log.since = runs_done;
+    }
+}
+
 bool NativePresentation::Impl::present_frame(bool queued) {
     probe_arrive();
+    if (queued) replay_frame();
     const auto send_queued = [this] {
         end_list();
         run_list_now();
@@ -2846,6 +2973,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
 
 void NativePresentation::wait_for_present() { impl_->wait_for_present(); }
 void NativePresentation::note_race_frame(bool racing) { impl_->probe_racing_next = racing; }
+bool NativePresentation::wants_race_frames() { return sfr::pacing::probe_enabled() || Impl::replay_count() != 0; }
 
 void NativePresentation::present(uint32_t area_width, uint32_t area_height, float display_aspect) {
     impl_->refuse_during_gpu_wait();
@@ -2857,10 +2985,12 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     const bool async = impl_->present_async_enabled() && impl_->shown && !layers_shown;
     if (async) impl_->wait_for_present();
     else impl_->drain();
+    // The present thread is done with the last frame: this one's race flag
+    // (the pacing probe and SFR_INTERP_REPLAY read it there).
+    impl_->probe_racing = impl_->probe_racing_next;
     if (sfr::pacing::probe_enabled()) {
         if (!impl_->pacing_probe) impl_->pacing_probe = std::make_unique<sfr::pacing::PacingProbe>();
         impl_->probe_query_display();
-        impl_->probe_racing = impl_->probe_racing_next;
         ++impl_->probe_frame;
     }
 

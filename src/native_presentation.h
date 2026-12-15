@@ -137,6 +137,8 @@ public:
     // SFR_INTERP_PACING=1 (pacing_probe.h): whether the frame about to be
     // presented is the race proper. Called before present.
     void note_race_frame(bool racing);
+    // Whether anything reads the race flag (the pacing probe, SFR_INTERP_REPLAY).
+    static bool wants_race_frames();
     // While set, a frame that does not fill the window is shown in its bottom
     // right corner instead of centered: the plain race loading screen (Issue
     // #365) is black but for Now Loading, which then sits in the window's

@@ -738,7 +738,7 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
         const bool now_loading=sfr::plain_race_loading_take_now_loading();
         graphics().presentation().set_corner_anchor(sfr::plain_loading::corner_anchored(plain_screen,now_loading));
         graphics().set_plain_loading_screen(plain_screen,now_loading);
-        if(sfr::pacing::probe_enabled() && sfr::active_memory) {
+        if(sfr::NativePresentation::wants_race_frames() && sfr::active_memory) {
             auto& memory=*sfr::active_memory;
             graphics().presentation().note_race_frame(sfr::interp::race_running([&](uint64_t address,uint32_t width)->std::optional<uint32_t> {
                 if(!memory.readable(address,width)) return std::nullopt;
