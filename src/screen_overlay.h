@@ -26,13 +26,19 @@ struct ScreenLayer {
 };
 using ScreenLayerSource = std::function<std::vector<ScreenLayer>(float view_width, float view_height)>;
 
+// Who draws: each owner has its own source and its own "shown" flag. The
+// layers are drawn in this order, so the achievement notification stays on
+// top of the World Grand Prix pages (grand_prix_overlay.h, Issue #479).
+enum class ScreenLayerOwner : uint8_t { grand_prix, achievements, count };
+
 // Set once (or cleared with an empty function) by the game side.
-void set_screen_layer_source(ScreenLayerSource source);
+void set_screen_layer_source(ScreenLayerSource source, ScreenLayerOwner owner = ScreenLayerOwner::achievements);
 // Whether there is anything to draw now: the source keeps it up to date, so
 // the presentation can take the drawing path only while it is.
-void set_screen_layers_shown(bool shown);
+void set_screen_layers_shown(bool shown, ScreenLayerOwner owner = ScreenLayerOwner::achievements);
+// Any owner's.
 bool screen_layers_shown();
-// The layers for a frame (empty without a source).
+// The layers for a frame (empty without a source), every owner's in order.
 std::vector<ScreenLayer> screen_layers(float view_width, float view_height);
 // Blends the layers into a BGRA picture of the game frame (SFR_SCREENSHOT),
 // as the presentation draws them over the window's picture: the game

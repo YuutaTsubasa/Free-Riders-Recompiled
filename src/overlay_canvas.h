@@ -64,6 +64,15 @@ public:
     // A picture scaled into the rectangle (bilinear), corners rounded.
     void draw_image(const DecodedImage& image, float x, float y, float w, float h, float radius = 0.0f, float opacity = 1.0f,
                     bool grey = false);
+    // A bar leaning like the game's menu labels: its top edge runs from
+    // x + slant to x + w, its bottom edge from x to x + w - slant (a negative
+    // slant leans the other way), filled top to bottom.
+    void fill_slanted(float x, float y, float w, float h, float slant, OverlayColor top, OverlayColor bottom);
+    // A part of a straight-alpha RGBA picture (sx, sy, sw, sh of a picture
+    // `stride` pixels wide) scaled into the rectangle (bilinear), its colour
+    // multiplied by `tint`: the game's font glyphs.
+    void draw_tinted(const uint8_t* rgba, uint32_t stride, uint32_t rows, float sx, float sy, float sw, float sh, float x, float y,
+                     float w, float h, OverlayColor tint);
     // Text on a baseline; longer than max_width (if > 0) ends in "...".
     // Returns the width drawn.
     float text(const OverlayFonts& fonts, std::string_view text, float x, float baseline, float pixels, OverlayColor color,

@@ -563,6 +563,13 @@ screen, tap the "Achievement unlocked" notification or tap with three fingers
 to open it, drag to scroll and tap outside it to close. See
 [docs/achievements.md](docs/achievements.md).
 
+**World Grand Prix** races all eight courses back to back for points, in a
+Standard Cup and an Expert Cup: on Free Race's course page press RB (the tag
+in the bottom left), pick a cup with the D-pad and A, and after each race
+choose Return to Course Select for the next course and the standings. The
+game's own story mode is now called **Story Mode**. See
+[docs/grand-prix-mode.md](docs/grand-prix-mode.md).
+
 ## Kinect and Kinect v2
 
 The Windows version supports physical **Kinect v1** and **Kinect v2** sensors

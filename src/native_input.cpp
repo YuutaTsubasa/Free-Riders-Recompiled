@@ -222,9 +222,12 @@ std::optional<GamepadState> NativeInput::controller(uint32_t user) const {
 }
 
 std::optional<GamepadState> NativeInput::pad_through_hold(uint32_t user) const {
-    if (user >= players_.size() || !uses_pad(players_[user].device)) return std::nullopt;
-    std::optional<GamepadState> state = pad_(user);
+    if (user >= players_.size()) return std::nullopt;
+    std::optional<GamepadState> state;
+    if (uses_pad(players_[user].device)) state = pad_(user);
     if (state && players_[user].pad) state = remap_pad(*players_[user].pad, *state);
+    // A scripted run's pad answers the port's own pages too.
+    if (user == 0 && script_) state = merge_gamepads(state.value_or(GamepadState{}), script_());
     return state;
 }
 

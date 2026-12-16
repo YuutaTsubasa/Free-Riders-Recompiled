@@ -245,8 +245,27 @@ void screenshot_blend() {
     blend_screen_layers(bgra, 8, 4, 0, 8);
     CHECK(bgra[(1 * 8 + 3) * 4] == 255 && bgra[(1 * 8 + 3) * 4 + 2] == 0);  // blue in BGRA
     CHECK(bgra[0] == 10);
-    set_screen_layer_source({});
+    // A second owner (the World Grand Prix pages) draws under the first, and
+    // only while its own flag is on.
+    auto red = std::make_shared<OverlayImage>();
+    red->width = red->height = 1;
+    red->rgba = {255, 0, 0, 255};
+    red->id = 2;
+    set_screen_layer_source([red](float w, float h) { return std::vector<ScreenLayer>{{red, 0, 0, w, h, 1.0f}}; },
+                            ScreenLayerOwner::grand_prix);
+    std::vector<uint8_t> both(8 * 4 * 4, 10);
+    blend_screen_layers(both, 8, 4, 0, 8);
+    CHECK(both[0] == 10);  // the Grand Prix pages are hidden
+    set_screen_layers_shown(true, ScreenLayerOwner::grand_prix);
+    blend_screen_layers(both, 8, 4, 0, 8);
+    CHECK(both[2] == 255 && both[0] == 0);                                  // red where only it draws
+    CHECK(both[(1 * 8 + 3) * 4] == 255 && both[(1 * 8 + 3) * 4 + 2] == 0);  // the achievements' blue on top
     set_screen_layers_shown(false);
+    CHECK(screen_layers_shown());  // the Grand Prix's is still on
+    set_screen_layers_shown(false, ScreenLayerOwner::grand_prix);
+    CHECK(!screen_layers_shown());
+    set_screen_layer_source({}, ScreenLayerOwner::grand_prix);
+    set_screen_layer_source({});
 }
 }
 

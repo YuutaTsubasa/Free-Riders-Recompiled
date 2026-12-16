@@ -319,6 +319,7 @@ uint64_t menu_manager_frame=0;  // input update count at that time
 uint64_t input_frames=0;
 uint64_t menu_page_frame=0;  // input update count when the first player last had a menu page
 uint32_t menu_page_now=0;  // the first player's menu page at menu_page_frame
+std::atomic<const char*> said_soon{nullptr};  // sfr::nui_say_soon
 std::atomic<uint32_t> title_waiting_present{0};  // present at which the title screen last waited for START
 // When a ring menu last asked for its step (8246A6D0): the pause menu's wheel
 // runs while the race flag is still set, and the touch stick must then turn
@@ -1489,8 +1490,20 @@ SFR_MENU_HOOK(sub_82494658) {
         if(now-last_input>std::chrono::milliseconds(250)) last_said+=now-last_input;
         last_input=now;
     }
+    // A word asked for by the port itself (sfr::nui_say_soon).
+    if(const char* soon=said_soon.exchange(nullptr,std::memory_order_relaxed)) {
+        memory.check_write(uint64_t(input)+5440,12);
+        memory.store<uint32_t>(uint64_t(input)+5440,sfr::NuiSpeechEmulation::say(memory,soon));
+        memory.store<uint32_t>(uint64_t(input)+5444,0x3F800000u);
+        memory.store<uint32_t>(uint64_t(input)+5448,2);
+        std::cerr << "NUI_SAID word=" << soon << " by=port present=" << sfr::present_count << '\n';
+        return;
+    }
+    // A World Grand Prix page is up: the menus under it hear no words (a
+    // scripted word waits for it to close; the player's voice is dropped).
+    const bool page_open=sfr::grand_prix_page_open();
     // Ordinary play has no pending script: do not query the host clock there.
-    if(said_index<script.size() && sfr::present_count>=script[said_index].first &&
+    if(!page_open && said_index<script.size() && sfr::present_count>=script[said_index].first &&
        std::chrono::duration<double>(std::chrono::steady_clock::now()-last_said).count()>=min_seconds &&
        (reference_fps<=0.0 || std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=script[said_index].first/reference_fps)) {
         last_said=std::chrono::steady_clock::now();
@@ -1516,6 +1529,10 @@ SFR_MENU_HOOK(sub_82494658) {
     }();
     if(std::string phrase; voice && voice->next(phrase)) {
         const auto title_word=sfr::title_word_for(phrase,racing);
+        if(!title_word.empty() && page_open) {
+            std::cerr << "NUI_VOICE heard=\"" << phrase << "\" dropped=grand_prix_page\n";
+            return;
+        }
         if(!title_word.empty()) {
             memory.check_write(uint64_t(input)+5440,12);
             memory.store<uint32_t>(uint64_t(input)+5440,sfr::NuiSpeechEmulation::say(memory,title_word));
@@ -1530,6 +1547,7 @@ SFR_MENU_HOOK(sub_82494658) {
     // above was heard instead -- and dropped if by then a menu is up (a
     // spoken "pause" in the same frame opened it), where START would
     // answer the pause menu instead of opening it.
+    if(page_open) return;
     if(pause_requested.exchange(false,std::memory_order_relaxed) && pause_gesture_active(racing)) spoken|=pad::start;
     const auto word=sfr::NuiSpeechEmulation::hear(spoken,racing);
     if(word==sfr::NuiSpeechEmulation::Word::none) return;
@@ -1883,6 +1901,10 @@ SFR_MENU_HOOK(sub_824578F0) {
                       << " type=" << memory.load<uint32_t>(hand_only+288) << '\n';
         }
     }
+    // RB on Free Race's course page opens the World Grand Prix cup choice
+    // (Issue #479, grand_prix_hooks.cpp).
+    if(sfr::grand_prix_menu_input(pressed,manager,call_guest(ctx,base,sub_82457348,manager,0)))
+        pressed&=~sfr::gamepad_button::right_shoulder;
     if(pressed & button::y) {
         uint32_t command=0;
         for_each_menu_button(memory,manager,[&](uint32_t b) {
@@ -2132,4 +2154,8 @@ SFR_CONCURRENT_HOOK(sub_8243D1B8) {
         std::cerr << "NUI_MENU_FADE object=0x" << std::hex << ctx.r3.u32 << " a=" << std::dec << ctx.r4.u32
                   << " b=" << ctx.r5.u32 << " colour=0x" << std::hex << ctx.r6.u32 << std::dec << '\n';
     __imp__sub_8243D1B8(ctx,base);
+}
+
+namespace sfr {
+void nui_say_soon(const char* word) { said_soon.store(word,std::memory_order_relaxed); }
 }

@@ -467,6 +467,12 @@ add_test(NAME super_sonic_board COMMAND sfr_super_sonic_board_test)
 add_executable(sfr_cpu_difficulty_test tests/cpu_difficulty_test.cpp)
 target_include_directories(sfr_cpu_difficulty_test PRIVATE src)
 add_test(NAME cpu_difficulty COMMAND sfr_cpu_difficulty_test)
+add_executable(sfr_grand_prix_test tests/grand_prix_test.cpp src/grand_prix.cpp)
+target_include_directories(sfr_grand_prix_test PRIVATE src)
+add_test(NAME grand_prix COMMAND sfr_grand_prix_test)
+add_executable(sfr_font_text_patch_test tests/font_text_patch_test.cpp src/font_text_patch.cpp)
+target_include_directories(sfr_font_text_patch_test PRIVATE src)
+add_test(NAME font_text_patch COMMAND sfr_font_text_patch_test)
 add_executable(sfr_image_protection_test tests/image_protection_test.cpp src/image_protection.cpp src/guest_memory.cpp)
 target_include_directories(sfr_image_protection_test PRIVATE src)
 add_test(NAME image_protection COMMAND sfr_image_protection_test)
@@ -1744,6 +1750,8 @@ if(SFR_BUILD_DIAGNOSTIC)
         target_sources(${game} PRIVATE src/guest_register_hooks.cpp)
         target_sources(${game} PRIVATE src/race_frame_clock_hooks.cpp src/race_task_hooks.cpp src/draw_read_watch.cpp src/race_orientation_hooks.cpp src/race_boarding_hooks.cpp src/race_launch_hooks.cpp src/race_scripted_motion_hooks.cpp)
         target_sources(${game} PRIVATE src/offline_presence_hooks.cpp)
+        # World Grand Prix cups (Issue #479, docs/grand-prix-mode.md).
+        target_sources(${game} PRIVATE src/grand_prix.cpp src/grand_prix_hooks.cpp src/grand_prix_overlay.cpp src/font_text_patch.cpp)
         # The webcam standing in for the sensor, and the body it finds.
         target_sources(${game} PRIVATE src/camera_player.cpp src/camera_debug.cpp src/camera_debug_window.cpp src/pose_skeleton.cpp src/pose_smoothing.cpp src/pose_stability.cpp src/kinect_stability.cpp
                        src/window_title.cpp src/camera_tuner.cpp src/camera_tuner_window.cpp
