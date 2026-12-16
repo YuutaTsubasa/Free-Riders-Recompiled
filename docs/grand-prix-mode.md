@@ -155,7 +155,9 @@ Mondiale, ワールドグランプリ). All six were checked in the game
 new name on one line where the old one took two. The mode's description
 (which tells of the in-story World Grand Prix) is left as it is.
 
-While a page is up the game reads no input (`set_input_held`). Choosing a cup
+While a page is up the game reads no input (`set_input_held`) and hears no
+words (`grand_prix_page_open`): a spoken "OK" would otherwise start a race on
+the course page hidden under the standings. Choosing a cup
 says "ok" to the course page for the player (`nui_say_soon`), which moves on
 as A would; closing the standings between races does the same.
 

@@ -1499,8 +1499,11 @@ SFR_MENU_HOOK(sub_82494658) {
         std::cerr << "NUI_SAID word=" << soon << " by=port present=" << sfr::present_count << '\n';
         return;
     }
+    // A World Grand Prix page is up: the menus under it hear no words (a
+    // scripted word waits for it to close; the player's voice is dropped).
+    const bool page_open=sfr::grand_prix_page_open();
     // Ordinary play has no pending script: do not query the host clock there.
-    if(said_index<script.size() && sfr::present_count>=script[said_index].first &&
+    if(!page_open && said_index<script.size() && sfr::present_count>=script[said_index].first &&
        std::chrono::duration<double>(std::chrono::steady_clock::now()-last_said).count()>=min_seconds &&
        (reference_fps<=0.0 || std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=script[said_index].first/reference_fps)) {
         last_said=std::chrono::steady_clock::now();
@@ -1526,6 +1529,10 @@ SFR_MENU_HOOK(sub_82494658) {
     }();
     if(std::string phrase; voice && voice->next(phrase)) {
         const auto title_word=sfr::title_word_for(phrase,racing);
+        if(!title_word.empty() && page_open) {
+            std::cerr << "NUI_VOICE heard=\"" << phrase << "\" dropped=grand_prix_page\n";
+            return;
+        }
         if(!title_word.empty()) {
             memory.check_write(uint64_t(input)+5440,12);
             memory.store<uint32_t>(uint64_t(input)+5440,sfr::NuiSpeechEmulation::say(memory,title_word));
@@ -1540,6 +1547,7 @@ SFR_MENU_HOOK(sub_82494658) {
     // above was heard instead -- and dropped if by then a menu is up (a
     // spoken "pause" in the same frame opened it), where START would
     // answer the pause menu instead of opening it.
+    if(page_open) return;
     if(pause_requested.exchange(false,std::memory_order_relaxed) && pause_gesture_active(racing)) spoken|=pad::start;
     const auto word=sfr::NuiSpeechEmulation::hear(spoken,racing);
     if(word==sfr::NuiSpeechEmulation::Word::none) return;

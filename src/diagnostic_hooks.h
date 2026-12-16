@@ -389,6 +389,9 @@ void nui_say_soon(const char* word);
 // the buttons newly pressed and the first player's page (true: RB was taken).
 void grand_prix_present(double now);
 bool grand_prix_menu_input(uint16_t pressed, uint32_t manager, uint32_t page);
+// A cup page (choice or standings) is up: the game hears no words meanwhile,
+// as it reads no buttons, so a spoken "ok" can't start a race under it.
+bool grand_prix_page_open();
 // Relay Race: which controller drives the racer who is up (0..3).
 void set_relay_pad(uint32_t user);
 uint32_t relay_pad();

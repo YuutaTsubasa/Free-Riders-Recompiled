@@ -231,6 +231,8 @@ bool grand_prix_menu_input(uint16_t pressed, uint32_t, uint32_t page) {
     return true;
 }
 
+bool grand_prix_page_open() { return GrandPrixOverlay::instance().page() != GrandPrixOverlay::Page::none; }
+
 void grand_prix_present(double now) {
     // The tag goes with the course page (the menus stop updating it in a race).
     if (present_count.load() - menu_seen_present.load() > 10) GrandPrixOverlay::instance().show_hint(false);
