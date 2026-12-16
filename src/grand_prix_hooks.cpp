@@ -155,8 +155,10 @@ using sfr::grand_prix::Cup;
 constexpr uint32_t course_byte = 8744, type_byte = 8749, kind_byte = 8750;
 
 struct CupRun {
-    Cup armed = Cup::none;  // chosen on the course page, starts with the next Free Race
-    bool active = false;    // a cup is under way
+    // Chosen on the course page (on the present thread), starts with the next
+    // Free Race (on the game thread).
+    std::atomic<Cup> armed{Cup::none};
+    std::atomic<bool> active{false};  // a cup is under way (read on the present thread too)
     sfr::grand_prix::Standings standings;
     uint32_t counted_race = 0;  // the race whose finish was counted
     // The standings were closed with A: the course page, once it is up, is
@@ -236,7 +238,7 @@ void grand_prix_present(double now) {
     if (!answer) return;
     if (answer->page == GrandPrixOverlay::Page::choose_cup && answer->accepted) {
         cup.armed = answer->cup;
-        std::cerr << "GRAND_PRIX_ARMED cup=" << int(cup.armed) << '\n';
+        std::cerr << "GRAND_PRIX_ARMED cup=" << int(answer->cup) << '\n';
         nui_say_soon("ok");
     }
     // A on the standings between two races goes on to the next course.
@@ -257,9 +259,7 @@ SFR_HOOK(sub_8245E6B0) {
     std::cerr << "GRAND_PRIX_MENU_LEAVE " << scene_request(memory) << '\n';
     if (!manager) return;
     const bool free_race = memory.load<uint32_t>(manager + 8740) == 2 && memory.load<uint8_t>(manager + type_byte) == 0;
-    if (cup.armed != Cup::none) {
-        const Cup chosen = cup.armed;
-        cup.armed = Cup::none;
+    if (const Cup chosen = cup.armed.exchange(Cup::none); chosen != Cup::none) {
         cup.active = false;
         if (free_race) {
             // SFR_GRAND_PRIX_RACES=<n> (testing): a cup of the first n courses.
@@ -269,7 +269,6 @@ SFR_HOOK(sub_8245E6B0) {
             }();
             cup.standings.reset(chosen, races);
             cup.active = true;
-            cup.counted_race = 0;
             std::cerr << "GRAND_PRIX_CUP start cup=" << int(chosen) << '\n';
         }
     } else if (cup.active && !free_race) {
@@ -278,6 +277,8 @@ SFR_HOOK(sub_8245E6B0) {
     }
     if (!cup.active || !free_race) return;
     cup.advance = false;
+    // A new race: its scene may be built where the last one was.
+    cup.counted_race = 0;
     memory.store<uint8_t>(manager + course_byte, cup.standings.next_course());
     memory.store<uint8_t>(manager + kind_byte, sfr::grand_prix::course_kind(cup.standings.cup()));
     std::cerr << "GRAND_PRIX_CUP race=" << cup.standings.races() + 1 << ' ' << scene_request(memory) << '\n';
