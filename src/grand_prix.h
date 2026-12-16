@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -13,6 +15,16 @@
 // shows the standings (docs/grand-prix-mode.md). This header is the cup's
 // bookkeeping, apart from the game (tested on its own).
 namespace sfr::grand_prix {
+
+// A character number (a rider's +100; 17 the Avatar) to where the game's menu
+// texts name it, counted from their first name (text 276, SONIC). The game
+// keeps the same in two tables of its own: 32-byte records at 0x8217C7B4
+// whose first word is the text (276 + this), and halfwords at 0x82198940.
+inline constexpr uint8_t name_text_of_character[] = {0, 1, 2, 6, 3, 5, 4, 15, 7, 10, 9, 16, 14, 13, 8, 11, 12, 17};
+inline std::optional<uint32_t> name_text(uint32_t character) {
+    if (character >= std::size(name_text_of_character)) return std::nullopt;
+    return name_text_of_character[character];
+}
 
 enum class Cup : uint8_t { none, standard, expert };
 

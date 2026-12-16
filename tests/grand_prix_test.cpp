@@ -84,6 +84,20 @@ int main() try {
     const auto ordered = by_place({{2, 0, 1, false}, {0, 0, 0, true}, {1, 0, 1, false}});
     require(ordered[0].slot == 0 && ordered[1].slot == 1 && ordered[2].slot == 2, "by place, ties by slot");
 
+    // Character numbers to the menu texts' names (SONIC, TAILS, KNUCKLES,
+    // JET, WAVE, STORM, AMY, CREAM, VECTOR, SHADOW, ROUGE, E-10000 G,
+    // E-10000 B, BLAZE, SILVER, DR. EGGMAN, METAL SONIC, AVATAR), as seen on
+    // the results screen: 7 is Eggman, 4 Jet, 6 Wave, 10 Shadow, 11 Metal Sonic.
+    require(name_text(0) == 0u && name_text(4) == 3u && name_text(6) == 4u && name_text(7) == 15u &&
+                name_text(10) == 9u && name_text(11) == 16u && name_text(17) == 17u,
+            "character numbers name the right racers");
+    require(!name_text(18) && !name_text(0xFFFFFFFFu), "unknown characters have no name");
+    {
+        std::array<bool, 18> seen{};
+        for (uint32_t c = 0; c < 18; ++c) seen.at(*name_text(c)) = true;
+        for (const bool b : seen) require(b, "every name belongs to one character");
+    }
+
     std::cout << "grand_prix: ok\n";
     return 0;
 } catch (const std::exception& e) {

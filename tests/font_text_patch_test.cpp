@@ -129,6 +129,24 @@ int main() try {
     std::vector<uint8_t> cut(pack.begin(), pack.begin() + 40);
     require(!find_pack_font(cut, font), "a pack cut short: no font");
 
+    // Story Mode's name per language: French and Spanish menus keep the
+    // English name (with a line break, read as U+FFFD), each gets its own word.
+    const auto to_for = [](uint32_t language, const std::u16string& from) {
+        for (const Replacement& r : story_mode_replacements(language))
+            if (r.from == from) return r.to;
+        return std::u16string();
+    };
+    require(to_for(1, u"World Grand Prix") == u"Story Mode", "English");
+    require(to_for(2, u"ワールドグランプリ").size() == 8, "Japanese");
+    require(to_for(3, u"Weltmeister-�schaft") == u"Story-Modus", "German, two lines");
+    require(to_for(4, u"World Grand �Prix ") == u"Mode Histoire", "French");
+    require(to_for(5, u"World Grand �Prix ") == u"Modo Historia", "Spanish");
+    require(to_for(6, u"Gran Premio�Mondiale") == u"Modalità Storia", "Italian");
+    require(to_for(9, u"World Grand Prix") == u"Story Mode", "unknown language: English");
+    for (uint32_t language = 1; language <= 6; ++language)
+        for (const Replacement& r : story_mode_replacements(language))
+            require(r.to.size() <= r.from.size(), "every new name fits in the old one");
+
     std::cout << "font_text_patch: ok\n";
     return 0;
 } catch (const std::exception& e) {

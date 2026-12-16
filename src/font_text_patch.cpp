@@ -216,19 +216,33 @@ bool read_font(std::span<const uint8_t> d, GameFont& font) {
     return font.cells_per_page > 0;
 }
 
-std::span<const Replacement> story_mode_replacements() {
-    static const std::vector<Replacement> table = [] {
-        // The mode's name as each language's text files have it, and the new one.
-        const std::pair<const char*, const char*> pairs[] = {
-            {"World Grand Prix", "Story Mode"},
-            {"WORLD GRAND PRIX", "STORY MODE"},
-            {"ワールドグランプリ", "ストーリーモード"},
-        };
-        std::vector<Replacement> out;
-        for (const auto& [from, to] : pairs) out.push_back({utf16(from), utf16(to)});
+std::span<const Replacement> story_mode_replacements(uint32_t xbox_language) {
+    // The mode's name exactly as each language's menu texts have it (U+FFFD
+    // stands for the line break inside a label), and the new one on one line.
+    // French and Spanish keep the English name, with a break and a trailing
+    // space, so the table goes by language: the same text gets each its own word.
+    using Pairs = std::vector<std::pair<const char*, const char*>>;
+    static const Pairs by_language[] = {
+        {{"World Grand Prix", "Story Mode"}, {"WORLD GRAND PRIX", "STORY MODE"}},
+        {{"ワールドグランプリ", "ストーリーモード"}},
+        {{"Weltmeister-�schaft", "Story-Modus"}, {"Weltmeisterschaft", "Story-Modus"}},
+        {{"World Grand �Prix ", "Mode Histoire"}, {"World Grand Prix ", "Mode Histoire"},
+         {"World Grand Prix", "Mode Histoire"}},
+        {{"World Grand �Prix ", "Modo Historia"}, {"World Grand Prix ", "Modo Historia"},
+         {"World Grand Prix", "Modo Historia"}},
+        {{"Gran Premio�Mondiale", "Modalità Storia"},
+         {"Gran Premio �Mondiale", "Modalità Storia"},
+         {"Gran Premio Mondiale", "Modalità Storia"}},
+    };
+    static const std::vector<std::vector<Replacement>> tables = [] {
+        std::vector<std::vector<Replacement>> out;
+        for (const Pairs& pairs : by_language) {
+            out.emplace_back();
+            for (const auto& [from, to] : pairs) out.back().push_back({utf16(from), utf16(to)});
+        }
         return out;
     }();
-    return table;
+    return tables[xbox_language >= 1 && xbox_language <= 6 ? xbox_language - 1 : 0];
 }
 
 }  // namespace sfr::font_text

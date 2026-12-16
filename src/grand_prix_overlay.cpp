@@ -21,13 +21,13 @@ const GrandPrixTexts& grand_prix_texts(uint32_t xbox_language) {
         {"ワールドグランプリ", "スタンダードカップ", "エキスパートカップ", "全8コースを続けて走ろう。",
          "全8エキスパートコースを続けて走ろう。", "第%uレース / 全%uレース", "順位", "最終順位", "pt", "YOU", "決定",
          "キャンセル", "次のレースへ", "終了"},
-        {"Welt-Grand-Prix", "Standard-Cup", "Experten-Cup", "Fahre alle 8 Strecken nacheinander.",
+        {"Weltmeisterschaft", "Standard-Cup", "Experten-Cup", "Fahre alle 8 Strecken nacheinander.",
          "Fahre alle 8 Experten-Strecken nacheinander.", "Rennen %u von %u", "Wertung", "Endwertung", "Pkt.", "DU",
          "Auswählen", "Abbrechen", "Nächstes Rennen", "Beenden"},
-        {"Grand Prix mondial", "Coupe standard", "Coupe expert", "Enchaînez les 8 circuits.",
+        {"World Grand Prix", "Coupe standard", "Coupe expert", "Enchaînez les 8 circuits.",
          "Enchaînez les 8 circuits expert.", "Course %u sur %u", "Classement", "Classement final", "pts", "VOUS",
          "Choisir", "Annuler", "Course suivante", "Terminer"},
-        {"Gran Premio Mundial", "Copa estándar", "Copa experto", "Corre los 8 circuitos seguidos.",
+        {"World Grand Prix", "Copa estándar", "Copa experto", "Corre los 8 circuitos seguidos.",
          "Corre los 8 circuitos expertos seguidos.", "Carrera %u de %u", "Clasificación", "Clasificación final", "pts", "TÚ",
          "Elegir", "Cancelar", "Siguiente carrera", "Terminar"},
         {"Gran Premio Mondiale", "Coppa standard", "Coppa esperto", "Corri tutti gli 8 percorsi di fila.",
@@ -38,12 +38,13 @@ const GrandPrixTexts& grand_prix_texts(uint32_t xbox_language) {
 }
 
 const char* grand_prix_character_name(uint32_t character) {
-    // The game's character numbers (the racers' settings +12), in the order
-    // of its character select.
-    static const char* const names[] = {"Sonic", "Tails",  "Knuckles", "Amy",    "Shadow", "Rouge",  "Blaze",
-                                        "Silver", "Jet",   "Wave",     "Storm",  "Vector", "Espio",  "Cream",
-                                        "Big",   "Dr. Eggman", "E-10000G", "E-10000R", "Ulala"};
-    return character < std::size(names) ? names[character] : "Rider";
+    // Until the game has read its menu texts: the English names, in the
+    // order the menu texts list them (grand_prix::name_text).
+    static const char* const names[] = {"Sonic",  "Tails",  "Knuckles", "Jet",      "Wave",       "Storm",
+                                        "Amy",    "Cream",  "Vector",   "Shadow",   "Rouge",      "E-10000G",
+                                        "E-10000B", "Blaze", "Silver",  "Dr. Eggman", "Metal Sonic", "Avatar"};
+    const auto text = grand_prix::name_text(character);
+    return text && *text < std::size(names) ? names[*text] : "Rider";
 }
 
 std::string grand_prix_place_text(uint32_t place, uint32_t xbox_language) {
@@ -275,13 +276,15 @@ struct GrandPrixOverlay::Impl {
         std::snprintf(race, sizeof race, t.race_of, unsigned(standings.races()), unsigned(standings.race_count()));
         title(c, s, std::string(t.title) + "  " + cup, final ? t.final_standings : race);
         const auto table = standings.table();
-        // The first eight (those a race gives points), and the player in the
-        // last row when further down.
+        // The first eight (those a race gives points), and the player in a
+        // ninth row when further down.
         std::vector<size_t> rows;
         for (size_t i = 0; i < table.size() && i < 8; ++i) rows.push_back(i);
         for (size_t i = 8; i < table.size(); ++i)
-            if (table[i].player && !rows.empty()) rows.back() = i;
-        const float top = 128, row_h = 56, gap = 7;
+            if (table[i].player) rows.push_back(i);
+        // Nine rows (the player below the first eight) sit a little tighter.
+        const bool nine = rows.size() > 8;
+        const float top = nine ? 118 : 128, row_h = nine ? 50 : 56, gap = nine ? 6 : 7;
         for (size_t row = 0; row < rows.size(); ++row) {
             const size_t i = rows[row];
             const grand_prix::Standing& r = table[i];
@@ -320,7 +323,8 @@ struct GrandPrixOverlay::Impl {
     }
 
     std::string racer_name(uint32_t character) const {
-        if (character < racer_names.size() && !racer_names[character].empty()) return racer_names[character];
+        const auto text = grand_prix::name_text(character);
+        if (text && *text < racer_names.size() && !racer_names[*text].empty()) return racer_names[*text];
         return grand_prix_character_name(character);
     }
 
@@ -357,8 +361,20 @@ struct GrandPrixOverlay::Impl {
         }
         if (!dim_image) {
             auto dim = std::make_shared<OverlayImage>();
-            dim->width = dim->height = 1;
-            dim->rgba = {0, 5, 30, 175};  // premultiplied: the menus stay visible behind
+            // The game's menu blue, deep at the bottom, and opaque: nothing of
+            // the page underneath (the course page's records, its course
+            // names) shows through the cup's pages.
+            constexpr uint32_t rows = 64;
+            constexpr uint32_t alpha = 255;
+            dim->width = 1;
+            dim->height = rows;
+            dim->rgba.resize(4 * rows);
+            for (uint32_t y = 0; y < rows; ++y) {
+                const float t = float(y) / float(rows - 1);
+                const float rgb[3] = {12 + (2 - 12) * t, 44 + (8 - 44) * t, 120 + (34 - 120) * t};
+                for (int k = 0; k < 3; ++k) dim->rgba[4 * y + k] = uint8_t(rgb[k] * alpha / 255.0f + 0.5f);
+                dim->rgba[4 * y + 3] = uint8_t(alpha);  // premultiplied
+            }
             dim->id = next_image++;
             dim_image = dim;
         }

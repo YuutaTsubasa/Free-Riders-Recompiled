@@ -26,12 +26,14 @@ opens the cup choice:
 After choosing, the game goes on to the character and gear pages as for any
 Free Race; the cup's first course replaces the one on the page. After each
 race's results, **Return to Course Select** on the results ring (or any other
-item that leaves the race for the menus) goes straight on to the cup's next
-course, with the **standings** over its loading screen: each racer's place
-and points in the race just run and their total. **Retry** runs the same race
-again; only a finish that leaves the race counts. After the eighth race the
-**final standings** come up over the menus; A closes them. Going back to the
-main menu from the pause menu leaves the cup.
+item that leaves the race for the menus) goes back to the course page, where
+the **standings** come up: each racer's place and points in the race just
+run and their total. The first eight are listed (the places that score), and
+the player in a ninth row when further down. A closes them and goes straight
+on to the cup's next course. **Retry** runs the same race again; only a
+finish that leaves the race counts. After the eighth race the **final
+standings** come up instead; A closes them and ends the cup. Going back to
+the main menu from the pause menu leaves the cup.
 
 For testing, `SFR_GRAND_PRIX_RACES=<n>` makes a cup of the first n courses.
 
@@ -63,8 +65,8 @@ settings, which the race reads when it is built:
   leaves when its +164 is set (1 the story's next scene, 2 the menus from the
   results ring, 3 the main menu). For a cup's race left with 2 the hook reads
   every racer's place (the progress entries, +0x358) and whether it is a
-  computer (+0x74), and the characters from the racers' settings
-  (`[[0x83E52FDC]+4]`, 48 bytes each, +12 the character), and adds the points.
+  computer (+0x74), and its character (+100, the number the Avatar code uses
+  too, 17 for the Avatar, `avatar_state.h`), and adds the points.
   Left any other way, the cup ends.
 - **Why not race to race.** Asking the scene manager for the next race
   straight from a race's end (rewriting +8740 after the race asked for the
@@ -112,11 +114,46 @@ look like the game's own menus:
   game's textures: its menu parts are DXT pictures laid out by the menu code,
   which the port would have to find and lay out again per language.
 - **Background.** The standings wait until the menus are up after a race
-  (the course page the results ring goes back to) and are drawn over them,
-  dimmed, rather than over the black loading screen.
+  (the course page the results ring goes back to) rather than showing over
+  the black loading screen. Under every page lies the game's menu blue,
+  darker towards the bottom and opaque, so none of the course page (its
+  records, its course names) shows through.
+- **Racer names: the game's own.** The menu texts (the file with 901
+  strings) name the racers at 276 to 292 (SONIC .. METAL SONIC, 293 the
+  Avatar) in each language; the standings use those, written in the game's
+  font. A rider's character number (+100) does not
+  follow that order (7 is Dr. Eggman, 4 Jet): the game turns one into the
+  other with a table of its own (32-byte records at 0x8217C7B4 whose first
+  word is the text, and the same as halfwords at 0x82198940), which
+  `grand_prix::name_text` repeats as 18 small numbers. Before the game has
+  read its menu texts, English names stand in.
 - **Nothing of the game is stored.** The font and the names are read from
   the player's own files in memory while the game runs; nothing is written to
   disk or kept in the repository.
+
+### Languages
+
+The Story Mode name and the pages' own words come in the game's six
+languages. The menus name the story mode in three texts (316, 338 and 832
+of the menu file); in each language they are:
+
+| Language | The game's name | Renamed to |
+| --- | --- | --- |
+| English | World Grand Prix | Story Mode |
+| Japanese | ワールドグランプリ | ストーリーモード |
+| German | Weltmeister- / schaft (two lines) | Story-Modus |
+| French | World Grand / Prix (English, two lines) | Mode Histoire |
+| Spanish | World Grand / Prix (English, two lines) | Modo Historia |
+| Italian | Gran Premio / Mondiale (two lines) | Modalità Storia |
+
+Every new name is shorter than the old one, and is written only where the
+file's own font has all its letters (`font_text::replace`); otherwise the
+text is left as the game had it. The cups keep the game's own name for the
+mode in each language (Weltmeisterschaft, World Grand Prix, Gran Premio
+Mondiale, ワールドグランプリ). All six were checked in the game
+(`SFR_GAME_LANGUAGE`): each renames its three texts, and the ring shows the
+new name on one line where the old one took two. The mode's description
+(which tells of the in-story World Grand Prix) is left as it is.
 
 While a page is up the game reads no input (`set_input_held`). Choosing a cup
 says "ok" to the course page for the player (`nui_say_soon`), which moves on
@@ -126,6 +163,7 @@ as A would; closing the standings between races does the same.
 
 - `tests/grand_prix_test.cpp`: points, ties, course order, a whole cup.
 - `tests/font_text_patch_test.cpp`: a made-up pack: whole-string matches only,
-  shorter texts padded, a longer text or a letter the font lacks left alone.
+  shorter texts padded, a longer text or a letter the font lacks left alone;
+  the game's font read from a made-up page; the name in each language.
 - `tests/achievement_ui_test.cpp`: the Grand Prix layer draws under the
   achievements' and only while shown.

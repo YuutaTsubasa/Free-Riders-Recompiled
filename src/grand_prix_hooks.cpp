@@ -5,6 +5,7 @@
 #include "native_input.h"
 #include "grand_prix_overlay.h"
 #include "font_text_patch.h"
+#include "native_language.h"
 
 #include <atomic>
 #include <cstdint>
@@ -18,6 +19,11 @@
 
 // World Grand Prix cups (Issue #479; grand_prix.h, docs/grand-prix-mode.md).
 namespace {
+// The language the game runs in (its texts and their Story Mode name).
+uint32_t story_language() {
+    static const uint32_t language = sfr::query_native_language().xbox_language;
+    return language;
+}
 constexpr uint32_t scene_manager_at = 0x83E52E24;  // the scene manager: +8740 the scene asked for, +8744.. its settings
 constexpr uint32_t race_at = 0x83E52F8C;           // the race, 0 outside one
 constexpr uint32_t racers_at = 0x83E52FDC;         // +4 the racers' settings (48 bytes each), +36..+40 the racers
@@ -53,53 +59,6 @@ uint32_t progress_entry(const sfr::GuestMemory& memory, uint32_t racer) {
     return 0;
 }
 
-// DEV probe (Issue #479): racer fields (words, halfwords and bytes, directly
-// and one pointer down) that differ for every racer, are small, and are not
-// just the racer's slot.
-std::string character_candidates(const sfr::GuestMemory& memory) {
-    std::ostringstream text;
-    const uint32_t team = load32(memory, racers_at);
-    if (!team) return "none";
-    const uint32_t begin = load32(memory, team + 36), end = load32(memory, team + 40);
-    const uint32_t count = end > begin && end - begin <= 64 ? (end - begin) / 4 : 0;
-    std::vector<uint32_t> racers;
-    for (uint32_t i = 0; i < count; ++i) racers.push_back(load32(memory, begin + 4 * i));
-    int found = 0;
-    const auto check = [&](const char* kind, uint32_t ptr, uint32_t off, auto read) {
-        if (found > 60) return;
-        std::vector<uint32_t> values;
-        for (const uint32_t r : racers) values.push_back(read(r));
-        std::vector<bool> seen(64, false);
-        bool identity = true;
-        for (size_t i = 0; i < values.size(); ++i) {
-            const uint32_t v = values[i];
-            if (v >= 64 || seen[v]) return;
-            seen[v] = true;
-            identity = identity && v == i;
-        }
-        if (identity) return;
-        ++found;
-        text << ' ' << kind << std::hex << ptr << ':' << off << std::dec << '=';
-        for (const uint32_t v : values) text << v << ',';
-    };
-    const auto word = [&](uint32_t a) { return memory.readable(a, 4) ? load32(memory, a) : 999u; };
-    const auto half = [&](uint32_t a) { return memory.readable(a, 2) ? uint32_t(memory.load<uint16_t>(a)) : 999u; };
-    const auto byte = [&](uint32_t a) { return memory.readable(a, 1) ? uint32_t(memory.load<uint8_t>(a)) : 999u; };
-    for (uint32_t off = 0; off < 0x3000; off += 4) check("w", 0, off, [&](uint32_t r) { return word(r + off); });
-    for (uint32_t off = 0; off < 0x3000; off += 2) check("h", 0, off, [&](uint32_t r) { return half(r + off); });
-    for (uint32_t off = 0; off < 0x3000; ++off) check("b", 0, off, [&](uint32_t r) { return byte(r + off); });
-    for (uint32_t ptr = 0; ptr < 0x1000; ptr += 4) {
-        bool pointers = true;
-        for (const uint32_t r : racers) {
-            const uint32_t p = word(r + ptr);
-            pointers = pointers && p >= 0x40000000 && p != 999u && memory.readable(p, 0x400);
-        }
-        if (!pointers) continue;
-        for (uint32_t off = 0; off < 0x400; off += 4) check("pw", ptr, off, [&](uint32_t r) { return word(word(r + ptr) + off); });
-        for (uint32_t off = 0; off < 0x400; ++off) check("pb", ptr, off, [&](uint32_t r) { return byte(word(r + ptr) + off); });
-    }
-    return text.str();
-}
 std::string racers_text(const sfr::GuestMemory& memory) {
     std::ostringstream text;
     const uint32_t team = load32(memory, racers_at);
@@ -111,7 +70,8 @@ std::string racers_text(const sfr::GuestMemory& memory) {
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t racer = load32(memory, begin + 4 * i);
         const uint32_t entry = progress_entry(memory, racer);
-        text << " r" << i << "=[id=" << load32(memory, racer + 0x99C) << " cpu=" << load32(memory, racer + 0x74)
+        text << " r" << i << "=[id=" << load32(memory, racer + 0x99C) << " chr=" << load32(memory, racer + 100)
+             << " cpu=" << load32(memory, racer + 0x74)
              << " lap=" << (entry ? load32(memory, entry + 0x34C) : 99) << " place=" << (entry ? load32(memory, entry + 0x358) : 99)
              << " set=";
         for (uint32_t at = 0; at < 48; at += 4) text << std::hex << load32(memory, settings + 48 * i + at) << std::dec << ',';
@@ -169,7 +129,7 @@ SFR_CONCURRENT_HOOK(sub_824D3B10) {
     // The menu texts (adv?, 901 strings) name the racers in roster order at
     // 276.. (SONIC, TAILS, ..., METAL SONIC): the standings use them.
     {
-        constexpr size_t first_name = 276, names = 17, menu_strings = 901;
+        constexpr size_t first_name = 276, names = 18, menu_strings = 901;
         const auto texts = sfr::font_text::strings(pack);
         if (texts.size() == menu_strings) {
             std::vector<std::string> list;
@@ -182,7 +142,7 @@ SFR_CONCURRENT_HOOK(sub_824D3B10) {
             sfr::GrandPrixOverlay::instance().set_racer_names(std::move(list));
         }
     }
-    const size_t changed = sfr::font_text::replace(pack, sfr::font_text::story_mode_replacements());
+    const size_t changed = sfr::font_text::replace(pack, sfr::font_text::story_mode_replacements(story_language()));
     if (changed) memory.write_bytes(start, pack);
     if (changed) std::cerr << "GRAND_PRIX_RENAMED pack=0x" << std::hex << start << std::dec << " size=" << whole << " strings=" << changed << '\n';
 }
@@ -216,7 +176,6 @@ std::vector<sfr::grand_prix::Finish> finishes(const sfr::GuestMemory& memory) {
     if (!team) return out;
     const uint32_t begin = load32(memory, team + 36), end = load32(memory, team + 40);
     const uint32_t count = end > begin && end - begin <= 64 ? (end - begin) / 4 : 0;
-    const uint32_t settings = load32(memory, team + 4);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t racer = load32(memory, begin + 4 * i);
         const uint32_t entry = progress_entry(memory, racer);
@@ -224,7 +183,8 @@ std::vector<sfr::grand_prix::Finish> finishes(const sfr::GuestMemory& memory) {
         sfr::grand_prix::Finish f;
         f.slot = i;
         f.place = load32(memory, entry + 0x358);
-        f.character = settings ? load32(memory, settings + 48 * i + 12) : 0;
+        // +100: the rider's character (17 the Avatar, avatar_state.h).
+        f.character = load32(memory, racer + 100);
         f.player = load32(memory, racer + 0x74) != 1;
         out.push_back(f);
     }
@@ -336,7 +296,6 @@ SFR_HOOK(sub_82247528) {
     const uint32_t state = load32(memory, scene + 20), leave = load32(memory, scene + 164);
     static uint32_t told_leave = 0;
     const bool leaving = state == 3 && leave != 0;
-    if (leaving && leave != told_leave) std::cerr << "GRAND_PRIX_CHARACTER_PROBE" << character_candidates(memory) << '\n';
     if (leaving && leave != told_leave)
         std::cerr << "GRAND_PRIX_RACE_LEAVE leave=" << leave << " type=" << load32(memory, scene + 156) << " course="
                   << load32(memory, scene + 128) << " kind=" << load32(memory, scene + 160) << ' ' << racers_text(memory) << '\n';

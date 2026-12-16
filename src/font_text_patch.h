@@ -72,7 +72,8 @@ struct GameFont {
 // False when the pack has no font or its pages are not the expected kind.
 bool read_font(std::span<const uint8_t> pack, GameFont& font);
 
-// World Grand Prix to Story Mode in the game's six languages.
-std::span<const Replacement> story_mode_replacements();
+// World Grand Prix to Story Mode, for the game's language (1 English,
+// 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian).
+std::span<const Replacement> story_mode_replacements(uint32_t xbox_language);
 
 }  // namespace sfr::font_text
