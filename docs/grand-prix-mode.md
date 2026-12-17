@@ -16,7 +16,10 @@ by the port over the game (like the achievements page, [achievements.md](achieve
 
 On Free Race's **course page** (Offline Mode › Free Race › Normal Race) a tag
 in the bottom left says **RB World Grand Prix**. RB (or the key bound to it)
-opens the cup choice:
+opens the cup choice. The tag is only on that page: it goes the moment the
+menus leave for a race, in the present after the page stops updating, and is
+never drawn while a race (its pause ring, results and replay too) is running
+or a cup page is up (`grand_prix::hint_shown`, Issue #485).
 
 | | Choose | Start | Cancel |
 | --- | --- | --- | --- |
@@ -33,9 +36,14 @@ the player in a ninth row when further down. A closes them and goes straight
 on to the cup's next course. **Retry** runs the same race again; only a
 finish that leaves the race counts. After the eighth race the **final
 standings** come up instead; A closes them and ends the cup. Going back to
-the main menu from the pause menu leaves the cup.
+the main menu from the pause menu leaves the cup. While a cup is under way the
+course page shows no tag and RB does nothing there, so a cup cannot be
+restarted from its first course by accident (Issue #485); leave it through the
+main menu to choose again.
 
-For testing, `SFR_GRAND_PRIX_RACES=<n>` makes a cup of the first n courses.
+For testing, `SFR_GRAND_PRIX_RACES=<n>` makes a cup of the first n courses,
+and `SFR_GRAND_PRIX_AUTO_NEXT=<seconds>` closes the standings as A would once
+they have been up that long, so an unattended run can play a whole cup.
 
 Points per place: 10, 8, 6, 5, 4, 3, 2, 1 (`src/grand_prix.h`). Equal totals
 are ordered by wins, then by the place in the latest race.
