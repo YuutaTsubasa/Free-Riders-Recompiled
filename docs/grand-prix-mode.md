@@ -36,7 +36,10 @@ the player in a ninth row when further down. A closes them and goes straight
 on to the cup's next course. **Retry** runs the same race again; only a
 finish that leaves the race counts. After the eighth race the **final
 standings** come up instead; A closes them and ends the cup. Going back to
-the main menu from the pause menu leaves the cup.
+the main menu from the pause menu leaves the cup. While a cup is under way the
+course page shows no tag and RB does nothing there, so a cup cannot be
+restarted from its first course by accident (Issue #485); leave it through the
+main menu to choose again.
 
 For testing, `SFR_GRAND_PRIX_RACES=<n>` makes a cup of the first n courses,
 and `SFR_GRAND_PRIX_AUTO_NEXT=<seconds>` closes the standings as A would once

@@ -217,7 +217,12 @@ bool grand_prix_menu_input(uint16_t pressed, uint32_t, uint32_t page) {
     auto& memory = *active_memory;
     const bool course = !load32(memory, race_at) && course_page(memory, page);
     auto& overlay = GrandPrixOverlay::instance();
-    if (course) menu_seen_present = present_count.load() + 1;
+    // While a cup is under way the course page has no tag and RB does nothing:
+    // choosing a cup again there started a new one from the first course, the
+    // standings gone without a word (Issue #485). Leaving the cup (the main
+    // menu) brings both back.
+    const bool offer = course && !cup.active;
+    if (offer) menu_seen_present = present_count.load() + 1;
     static bool was_course = false;
     if (course && !was_course) {
         // Which page took the tag: its buttons' types.
@@ -236,8 +241,8 @@ bool grand_prix_menu_input(uint16_t pressed, uint32_t, uint32_t page) {
         std::cerr << "GRAND_PRIX_NEXT_COURSE course=" << int(cup.standings.next_course()) << '\n';
         nui_say_soon("ok");
     }
-    overlay.show_hint(course && overlay.page() == GrandPrixOverlay::Page::none);
-    if (!course || !(pressed & gamepad_button::right_shoulder)) return false;
+    overlay.show_hint(offer && overlay.page() == GrandPrixOverlay::Page::none);
+    if (!offer || !(pressed & gamepad_button::right_shoulder)) return false;
     if (overlay.page() != GrandPrixOverlay::Page::none) return true;
     std::cerr << "GRAND_PRIX_MENU_RB page=0x" << std::hex << page << std::dec << '\n';
     overlay.show_cup_choice();
