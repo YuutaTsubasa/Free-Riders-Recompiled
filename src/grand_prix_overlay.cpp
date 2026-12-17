@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -96,6 +97,7 @@ struct GrandPrixOverlay::Impl {
     uint16_t previous_buttons = 0;
     std::map<int, bool> previous_keys;
     bool armed = false;  // every button was up once since the page opened
+    double opened_at = -1;  // when the page now up opened (poll's clock), -1 not yet seen
 
     OverlayFonts fonts;
     bool fonts_loaded = false;
@@ -125,6 +127,7 @@ struct GrandPrixOverlay::Impl {
         armed = false;
         answer.reset();
         page_key.clear();
+        opened_at = -1;
         if (!was_open && host.page_shown) host.page_shown(true);
         set_screen_layers_shown(true, ScreenLayerOwner::grand_prix);
     }
@@ -455,6 +458,7 @@ void GrandPrixOverlay::show_hint(bool shown) {
     std::lock_guard lock(impl_->mutex);
     if (impl_->hint == shown) return;
     impl_->hint = shown;
+    std::cerr << "GRAND_PRIX_HINT shown=" << shown << '\n';
     if (impl_->page == Page::none) set_screen_layers_shown(shown, ScreenLayerOwner::grand_prix);
 }
 
@@ -463,9 +467,17 @@ GrandPrixOverlay::Page GrandPrixOverlay::page() const {
     return impl_->page;
 }
 
-std::optional<GrandPrixOverlay::Answer> GrandPrixOverlay::poll(double) {
+std::optional<GrandPrixOverlay::Answer> GrandPrixOverlay::poll(double now) {
     std::lock_guard lock(impl_->mutex);
     Impl& m = *impl_;
+    // SFR_GRAND_PRIX_AUTO_NEXT=<seconds> (testing): the standings close as with
+    // A once they have been up that long, so an unattended run can play a
+    // whole cup.
+    static const double auto_next = [] {
+        const char* t = std::getenv("SFR_GRAND_PRIX_AUTO_NEXT");
+        return t && *t ? std::strtod(t, nullptr) : 0.0;
+    }();
+    if (m.page != Page::none && m.opened_at < 0) m.opened_at = now;
     const uint16_t buttons = m.host.pad_buttons ? m.host.pad_buttons() : 0;
     std::map<int, bool> keys;
     for (const int k : {key_enter, key_escape, key_up, key_down}) keys[k] = m.host.key_down && m.host.key_down(k);
@@ -483,7 +495,7 @@ std::optional<GrandPrixOverlay::Answer> GrandPrixOverlay::poll(double) {
             if (pressed(pad_down) || pressed_key(key_down)) m.selected = 1;
             if (accept) m.finish({Page::choose_cup, true, m.selected ? grand_prix::Cup::expert : grand_prix::Cup::standard});
             else if (cancel) m.finish({Page::choose_cup, false, grand_prix::Cup::none});
-        } else if (accept) {
+        } else if (accept || (auto_next > 0 && now - m.opened_at >= auto_next)) {
             m.finish({m.page, true, m.standings.cup()});
         }
     }

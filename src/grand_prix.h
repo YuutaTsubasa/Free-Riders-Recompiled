@@ -28,6 +28,17 @@ inline std::optional<uint32_t> name_text(uint32_t character) {
 
 enum class Cup : uint8_t { none, standard, expert };
 
+// The "RB World Grand Prix" tag belongs to Free Race's course page alone
+// (Issue #485: it was seen in races). The menus' input update notes the
+// present it last saw that page in, as `seen` = present + 1 (0: not since the
+// menus last left). Each present keeps the tag only while that was one of the
+// last few presents (the page's input runs once a frame), no race is running
+// and no cup page is up.
+inline constexpr uint32_t hint_presents = 3;
+constexpr bool hint_shown(uint32_t present, uint32_t seen, bool racing, bool page_open) {
+    return seen != 0 && !racing && !page_open && present + 1 - seen < hint_presents;
+}
+
 // The game's course numbers (race +0x80, scene manager +0x2228): 1..8, raced
 // in this order. Its standard / expert switch (race +0xA0) is 1 / 2.
 inline constexpr std::array<uint8_t, 8> course_order = {1, 2, 3, 4, 5, 6, 7, 8};

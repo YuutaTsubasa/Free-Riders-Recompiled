@@ -81,6 +81,17 @@ int main() try {
     clamped.reset(Cup::standard, 99);
     require(clamped.race_count() == 8, "at most every course");
 
+    // The RB tag (Issue #485): only while the course page's input ran in one of
+    // the last few presents, never in a race or under a cup page, and not at
+    // all once the menus have left for a race (seen = 0).
+    require(hint_shown(100, 101, false, false) && hint_shown(100 + hint_presents - 1, 101, false, false),
+            "the course page shows the tag");
+    require(!hint_shown(100 + hint_presents, 101, false, false) && !hint_shown(5000, 101, false, false),
+            "the tag goes when the page stops being updated");
+    require(!hint_shown(100, 101, true, false), "never in a race");
+    require(!hint_shown(100, 101, false, true), "never under a cup page");
+    require(!hint_shown(0, 0, false, false) && !hint_shown(5000, 0, false, false), "not after the menus left");
+
     const auto ordered = by_place({{2, 0, 1, false}, {0, 0, 0, true}, {1, 0, 1, false}});
     require(ordered[0].slot == 0 && ordered[1].slot == 1 && ordered[2].slot == 2, "by place, ties by slot");
 

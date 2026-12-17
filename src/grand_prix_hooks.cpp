@@ -209,13 +209,26 @@ bool course_page(const GuestMemory& memory, uint32_t page) {
     return false;
 }
 
-std::atomic<uint32_t> menu_seen_present{0};  // when the course page was last updated
+// The present the course page's input last ran in, plus one; 0 once the menus
+// have left for a race (grand_prix::hint_shown).
+std::atomic<uint32_t> menu_seen_present{0};
 
 bool grand_prix_menu_input(uint16_t pressed, uint32_t, uint32_t page) {
     auto& memory = *active_memory;
     const bool course = !load32(memory, race_at) && course_page(memory, page);
     auto& overlay = GrandPrixOverlay::instance();
-    if (course) menu_seen_present = present_count.load();
+    if (course) menu_seen_present = present_count.load() + 1;
+    static bool was_course = false;
+    if (course && !was_course) {
+        // Which page took the tag: its buttons' types.
+        std::ostringstream types;
+        const uint32_t b0 = load32(memory, page + 300), b1 = load32(memory, page + 304);
+        for (uint32_t slot = b0; slot < b1 && slot - b0 < 8 * 64; slot += 8)
+            if (const uint32_t b = load32(memory, slot)) types << ' ' << load32(memory, b + 288);
+        std::cerr << "GRAND_PRIX_COURSE_PAGE page=0x" << std::hex << page << std::dec << " types=" << types.str()
+                  << " present=" << present_count.load() << '\n';
+    }
+    was_course = course;
     // The standings come up over the first menu page after a cup's race.
     if (page && !load32(memory, race_at) && overlay.page() == GrandPrixOverlay::Page::none)
         if (const int pending = cup.pending.exchange(0)) overlay.show_standings(cup.standings, pending == 2);
@@ -234,9 +247,13 @@ bool grand_prix_menu_input(uint16_t pressed, uint32_t, uint32_t page) {
 bool grand_prix_page_open() { return GrandPrixOverlay::instance().page() != GrandPrixOverlay::Page::none; }
 
 void grand_prix_present(double now) {
-    // The tag goes with the course page (the menus stop updating it in a race).
-    if (present_count.load() - menu_seen_present.load() > 10) GrandPrixOverlay::instance().show_hint(false);
-    auto answer = GrandPrixOverlay::instance().poll(now);
+    // The tag goes with the course page: gone in the presents after the page
+    // stops being updated, and never over a race (Issue #485).
+    auto& overlay = GrandPrixOverlay::instance();
+    if (!grand_prix::hint_shown(present_count.load(), menu_seen_present.load(), load32(*active_memory, race_at) != 0,
+                                overlay.page() != GrandPrixOverlay::Page::none))
+        overlay.show_hint(false);
+    auto answer = overlay.poll(now);
     if (!answer) return;
     if (answer->page == GrandPrixOverlay::Page::choose_cup && answer->accepted) {
         cup.armed = answer->cup;
@@ -259,6 +276,10 @@ SFR_HOOK(sub_8245E6B0) {
     auto& memory = *sfr::active_memory;
     const uint32_t manager = load32(memory, scene_manager_at);
     std::cerr << "GRAND_PRIX_MENU_LEAVE " << scene_request(memory) << '\n';
+    // The menus are left: the tag goes now, not some presents into the
+    // loading screen or the race (Issue #485).
+    sfr::menu_seen_present = 0;
+    sfr::GrandPrixOverlay::instance().show_hint(false);
     if (!manager) return;
     const bool free_race = memory.load<uint32_t>(manager + 8740) == 2 && memory.load<uint8_t>(manager + type_byte) == 0;
     if (const Cup chosen = cup.armed.exchange(Cup::none); chosen != Cup::none) {
@@ -296,6 +317,9 @@ PPC_FUNC_IMPL(__imp__sub_82247528);
 SFR_HOOK(sub_82247528) {
     auto& memory = *sfr::active_memory;
     const uint32_t scene = ctx.r3.u32;
+    // Nothing of a race (its results, replay and pause ring too) shows the tag.
+    sfr::menu_seen_present = 0;
+    sfr::GrandPrixOverlay::instance().show_hint(false);
     const uint32_t state = load32(memory, scene + 20), leave = load32(memory, scene + 164);
     static uint32_t told_leave = 0;
     const bool leaving = state == 3 && leave != 0;
