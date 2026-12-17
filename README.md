@@ -348,6 +348,8 @@ with [docs/progress.md](docs/progress.md).
   The race camera no longer jumps close to your racer for a single frame now and then, and drawing a race takes a little less CPU time.
 - [v0.10.80 — World Grand Prix cups](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.80)
   A new **World Grand Prix** mode races every course back to back for points, in a **Standard Cup** or an **Expert Cup**: press RB on Free Race's course page to choose one. The standings come up after each race. The game's story mode is now called **Story Mode** (#479). Races also take a little less time per frame, because the finished picture is now sent to the screen from a separate thread.
+- [v0.10.81 — Grand Prix fixes](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.81)
+  World Grand Prix: the "(RB) World Grand Prix" tag no longer appears during races, and a cup can no longer be restarted by accident between races, which could make it end early (#485).
 
 ## System Requirements
 
