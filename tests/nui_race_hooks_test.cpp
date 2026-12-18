@@ -590,7 +590,7 @@ void bike_trick() {
     require(take_off(air, 1, 1, 0, 10, 10.5f) == 0, "a turn short of a board's threshold raises no hand");
     require(take_off(air, 1, 1, 2, 10, 400) == 2, "a hand already up stays");
     require(take_off(air, 0, 1, 0, 10, 400) == 0, "a board's trick is the title's own");
-    require(take_off(air, 2, 1, 0, 10, 400) == 0, "skates' trick is the title's own");
+    require(take_off(air, 2, 1, 0, 10, 400) == 0, "any other gear kind's trick is the title's own");
     require(take_off(air, 1, 0, 0, 10, 400) == 0, "on the ground nothing is raised");
     require(take_off(air, 1, 2, 0, 10, 400) == 0, "after the take-off nothing is raised");
     require(take_off(ai_air, 1, 1, 0, 10, 400) == 0, "a computer rider's bike is the title's own");
