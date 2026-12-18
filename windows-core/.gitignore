@@ -1,0 +1,6 @@
+/private/
+/build/
+/shader-cache/
+/save/
+__pycache__/
+/.ninja_lock
