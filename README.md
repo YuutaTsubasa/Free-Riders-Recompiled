@@ -351,7 +351,7 @@ with [docs/progress.md](docs/progress.md).
 - [v0.10.81 — Grand Prix fixes](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.81)
   World Grand Prix: the "(RB) World Grand Prix" tag no longer appears during races, and a cup can no longer be restarted by accident between races, which could make it end early (#485).
 - [v0.10.82 — Bike tricks on a pad](https://github.com/YuutaTsubasa/Free-Riders-Recompiled/releases/tag/v0.10.82)
-  With Bike Gear, spinning the left stick on a kicker jump now does a trick and raises the trick rank, so the bike tutorial lesson can be passed (#489).
+  With Bike Gear, spinning the left stick on a kicker jump now does a trick and raises the trick rank, which the bike tutorial lesson asks for (#489).
 
 ## System Requirements
 
