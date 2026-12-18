@@ -24,7 +24,7 @@ unsigned original_side_calls = 0, manager_calls = 0;
 bool sensor_body = false;
 bool camera_active = false;
 bool second_pad_present = false;
-unsigned pose_calls = 0;
+unsigned pose_calls = 0, air_calls = 0;
 float train_hands[2] = {};  // the hand heights Metropolis's train update saw
 uint64_t kinect_sequence = 0;
 }
@@ -145,6 +145,7 @@ UNUSED_ORIGINAL(822CE118)
 UNUSED_ORIGINAL(822C8D88)
 UNUSED_ORIGINAL(822CB9B8)
 UNUSED_ORIGINAL(822B72E0)
+PPC_FUNC(__imp__sub_822BFC58) { ++harness::air_calls; }
 PPC_FUNC(__imp__sub_822C8958) { throw std::runtime_error("unexpected grouped detector"); }
 
 namespace harness {
@@ -530,12 +531,100 @@ void run() {
     }
     sensor_body = false;
 }
+
+// A bike's air trick (Issue #489): at take-off the title's air update
+// (822BFC58) starts a bike's trick only from a hand raised on one side, kept
+// at the rider's +1613. A pad rider's turn of the left stick since take-off
+// raises it, before the update runs; boards, the computer's riders, a
+// webcam player and a hand already up are left to the title.
+void bike_trick() {
+    sfr::GuestMemory m;
+    sfr::active_memory = &m;
+    m.map(box, 0x10000);
+    m.map(0x83E50000, 0x4000);
+    m.map(0x82B04000, 0x4000);
+    constexpr uint32_t manager = box + 0x5000, list = box + 0x5100;
+    constexpr uint32_t racer = box + 0x6000, ai = box + 0x8000, state = box + 0x9000, group = box + 0x9200;
+    constexpr uint32_t air = box + 0xA000, ai_air = box + 0xB000;
+    m.store<uint32_t>(nui_box_global, box);
+    m.store<uint32_t>(box + 0x78, original);
+    m.store<uint32_t>(race_flag_global, 1);
+    m.store<uint32_t>(0x83E52FDC, manager);
+    m.store<uint8_t>(0x82B0569F, 1);
+    m.store<uint32_t>(manager + 20, 8);
+    m.store<uint32_t>(manager + 36, list);
+    m.store<uint32_t>(manager + 40, list + 8);
+    m.store<uint32_t>(list, racer);
+    m.store<uint32_t>(list + 4, ai);
+    // The racers' gear kind and detector group; the group's read entry is
+    // the second (+28), where the trick detector's total (+56) is.
+    for (uint32_t r : {racer, ai}) {
+        m.store<uint32_t>(r + 3212, state);
+        m.store<uint32_t>(r + 3220, group);
+    }
+    m.store<uint32_t>(group + 16, entries);
+    m.store<uint32_t>(group + 28, 1);
+    m.store<uint32_t>(results, entries);
+    m.store<uint32_t>(results + 8, 1);
+    m.store<uint32_t>(air + 1680, racer);
+    m.store<uint32_t>(ai_air + 1680, ai);
+    frame(0);
+    const auto turn = [&](float degrees) {
+        m.store<uint32_t>(selected + 56, std::bit_cast<uint32_t>(degrees));
+    };
+    const auto take_off = [&](uint32_t rider, uint32_t gear, uint8_t phase, uint8_t hand, float from, float to) {
+        m.store<uint32_t>(state + 364, gear);
+        m.store<uint8_t>(rider + 1602, phase);
+        m.store<uint8_t>(rider + 1613, hand);
+        m.store<uint32_t>(rider + 1596, std::bit_cast<uint32_t>(from));
+        turn(to);
+        PPCContext ctx;
+        ctx.r3.u64 = rider;
+        const auto before = air_calls;
+        hooks().at("sub_822BFC58")(ctx, m.base());
+        require(air_calls == before + 1, "the title's air update must run");
+        return m.load<uint8_t>(rider + 1613);
+    };
+    require(take_off(air, 1, 1, 0, 10, 12) == 1, "a turn one way since take-off must raise a bike's first hand");
+    require(take_off(air, 1, 1, 0, 10, 8) == 2, "a turn the other way, the second");
+    require(take_off(air, 1, 1, 0, 10, 10.5f) == 0, "a turn short of a board's threshold raises no hand");
+    require(take_off(air, 1, 1, 2, 10, 400) == 2, "a hand already up stays");
+    require(take_off(air, 0, 1, 0, 10, 400) == 0, "a board's trick is the title's own");
+    require(take_off(air, 2, 1, 0, 10, 400) == 0, "any other gear kind's trick is the title's own");
+    require(take_off(air, 1, 0, 0, 10, 400) == 0, "on the ground nothing is raised");
+    require(take_off(air, 1, 2, 0, 10, 400) == 0, "after the take-off nothing is raised");
+    require(take_off(ai_air, 1, 1, 0, 10, 400) == 0, "a computer rider's bike is the title's own");
+    // The trick detector's total from the stick: a turn of the left stick
+    // reaches the air update as the turn since take-off.
+    {
+        const auto stick = [&](float degrees) {
+            input = {};
+            input.thumb_lx = int16_t(std::cos(degrees * 0.0174533f) * 32767);
+            input.thumb_ly = int16_t(std::sin(degrees * 0.0174533f) * 32767);
+            invoke("sub_82438930");
+            invoke("sub_822C9938");
+        };
+        stick(0);
+        const float from = std::bit_cast<float>(m.load<uint32_t>(selected + 56));
+        for (float a = 0; a <= 90; a += 30) stick(a);
+        const float to = std::bit_cast<float>(m.load<uint32_t>(selected + 56));
+        require(to - from > 80, "a quarter turn of the stick must turn the detector's total");
+        require(take_off(air, 1, 1, 0, from, to) == 1, "a stick turned during take-off must raise a bike's hand");
+    }
+    camera_active = true;
+    require(take_off(air, 1, 1, 0, 10, 400) == 0, "a webcam player's bike is the title's own");
+    camera_active = false;
+    m.store<uint32_t>(race_flag_global, 0);
+    frame(0);
+    require(take_off(air, 1, 1, 0, 10, 400) == 0, "outside a pad race nothing is raised");
+}
 }
 
 int main() {
     try {
         harness::run();
         harness::posture();
+        harness::bike_trick();
         std::cout << "nui race hook tests passed\n";
         return 0;
     } catch (const std::exception& error) {

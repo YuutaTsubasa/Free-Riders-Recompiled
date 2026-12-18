@@ -19,6 +19,14 @@ uint32_t race_reach_bits(const RaceBody& b) {
     return 0;
 }
 
+uint8_t race_bike_trick_hand(float turn) {
+    // 822BFC58's own start threshold: 50 times pi (82B3BCE4) / 180 (82196B5C).
+    constexpr float start = 50.0f * 3.14159265f / 180.0f;
+    if (turn > start) return 1;
+    if (turn < -start) return 2;
+    return 0;
+}
+
 void RaceInput::update(const GamepadState& pad, float seconds) {
     namespace button = gamepad_button;
     const uint16_t held = pad.buttons, pressed = held & ~previous_, released = previous_ & ~held;

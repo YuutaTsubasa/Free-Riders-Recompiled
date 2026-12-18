@@ -106,6 +106,19 @@ sfr::GamepadState stick_at(float degrees) {
     return pad(0, int16_t(std::cos(r) * 32767), int16_t(std::sin(r) * 32767));
 }
 
+// A bike's trick hand (Issue #489): the turn since take-off past the board's
+// start threshold (50 x pi/180) raises the hand on that side, as a positive
+// or negative board turn would turn the trick; less raises none.
+void bike_trick() {
+    require(sfr::race_bike_trick_hand(0) == 0, "no turn, no hand");
+    require(sfr::race_bike_trick_hand(0.8f) == 0 && sfr::race_bike_trick_hand(-0.8f) == 0,
+            "a turn short of the board's threshold raises no hand");
+    require(sfr::race_bike_trick_hand(0.9f) == 1, "a turn past it one way raises the first hand");
+    require(sfr::race_bike_trick_hand(-0.9f) == 2, "the other way the second");
+    require(sfr::race_bike_trick_hand(270.0f) == 1 && sfr::race_bike_trick_hand(-720.0f) == 2,
+            "a whole spin raises the hand for its way");
+}
+
 void spins() {
     sfr::RaceInput race;
     const float frame = 1.0f / 60;
@@ -137,6 +150,7 @@ int main(int argc, char** argv) {
     try {
         run(argc > 1 ? std::strtof(argv[1], nullptr) : 3.5f);
         spins();
+        bike_trick();
         std::cout << "nui race tests passed\n";
         return 0;
     } catch (const std::exception& error) {
