@@ -419,6 +419,21 @@ SFR_INPUT_HOOK(sub_82438930) {
                 }();
                 if (weave[0] < weave[1] && x >= weave[0] && x <= weave[1] && z >= weave[2] && z <= weave[3])
                     pad.thumb_lx = (int(std::floor((z - weave[2]) / weave[4])) % 2) ? -32767 : 32767;
+                // SFR_TEST_RACE_SPIN=x0,x1,z0,z1[,degrees] (testing): the left stick goes
+                // round (degrees an update, 30 by default; negative the other way) while
+                // the racer is in that box, a trick off a kicker there (#489).
+                static const std::array<float,5> spin = [] {
+                    std::array<float,5> value{1,0,0,0,30};
+                    if (const char* text = std::getenv("SFR_TEST_RACE_SPIN"))
+                        std::sscanf(text, "%f,%f,%f,%f,%f", &value[0], &value[1], &value[2], &value[3], &value[4]);
+                    return value;
+                }();
+                static float spin_angle = 0;
+                if (spin[0] < spin[1] && x >= spin[0] && x <= spin[1] && z >= spin[2] && z <= spin[3]) {
+                    spin_angle += spin[4] * 0.01745329f;
+                    pad.thumb_lx = int16_t(std::cos(spin_angle) * 32767.0f);
+                    pad.thumb_ly = int16_t(std::sin(spin_angle) * 32767.0f);
+                }
             }
         }
         race[0].update(pad, seconds);
@@ -901,6 +916,67 @@ RACE_DETECTOR(822C8650, {
     })
 RACE_REACH(822C9E90)
 RACE_REACH(822CB340)
+
+// The rider's air update (822BFC58, rider r3, its state at +1568): a pad
+// rider's bike takes its trick from the left stick, as a board does
+// (race_bike_trick_hand, nui_race.h; Issue #489). SFR_TRICK_TRACE=1 prints a local
+// rider's take-off and trick state whenever it changes: the air phase
+// (+1602), the gear kind ([[+1680]+3212]+364, 1 = bike), the one-sided hand
+// (+1613), the trick's direction (+1576), level (+1611) and rank (+1607), and
+// the turn since take-off.
+namespace {
+struct RiderAir {
+    uint32_t racer = 0, gear = 0, entry = 0;
+    std::optional<uint32_t> slot;
+};
+RiderAir rider_air(uint32_t rider) {
+    auto& m = memory();
+    RiderAir air;
+    if (!rider || !m.readable(rider, 1684)) return air;
+    air.racer = m.load<uint32_t>(rider + 1680);
+    if (!air.racer || !m.readable(air.racer, 3224)) return air;
+    const uint32_t state = m.load<uint32_t>(air.racer + 3212), group = m.load<uint32_t>(air.racer + 3220);
+    if (!state || !group || !m.readable(state, 368) || !m.readable(group, 32)) return air;
+    air.gear = m.load<uint32_t>(state + 364);
+    const uint32_t e = m.load<uint32_t>(group + 16) + m.load<uint32_t>(group + 28) * 84;
+    if (m.readable(e, 84)) air.entry = e;
+    air.slot = sfr::local_rider_slot(m, air.racer);
+    return air;
+}
+void trace_rider_air(uint32_t rider, const RiderAir& air, const char* when) {
+    static const bool enabled = [] { const char* p = std::getenv("SFR_TRICK_TRACE"); return p && *p == '1'; }();
+    if (!enabled || !air.slot || !air.entry) return;
+    auto& m = memory();
+    const std::array<uint32_t, 6> now{m.load<uint8_t>(rider + 1602), air.gear, m.load<uint8_t>(rider + 1613),
+                                      m.load<uint32_t>(rider + 1576), m.load<uint8_t>(rider + 1611),
+                                      m.load<uint8_t>(rider + 1607)};
+    static std::unordered_map<uint32_t, std::array<uint32_t, 6>> last;
+    const auto previous = last.find(rider);
+    if (previous != last.end() && previous->second == now) return;
+    last.insert_or_assign(rider, now);
+    std::cerr << "RIDER_AIR " << when << " slot=" << *air.slot << " phase=" << now[0] << " gear=" << now[1]
+              << " hand=" << now[2] << " direction=" << int32_t(now[3]) << " level=" << now[4] << " rank=" << now[5]
+              << " turn=" << load_float(air.entry + 56) - load_float(rider + 1596)
+              << " detector_total=" << load_float(air.entry + 56) << " x=" << load_float(air.racer + 0x120)
+              << " z=" << load_float(air.racer + 0x128) << '\n';
+}
+}
+PPC_FUNC_IMPL(__imp__sub_822BFC58);
+SFR_INPUT_HOOK(sub_822BFC58) {
+    sfr::enter_function(ctx, "sub_822BFC58", 0x822BFC58);
+    const uint32_t rider = ctx.r3.u32;
+    const RiderAir air = pad_racing() ? rider_air(rider) : RiderAir{};
+    // Only while taking off (+1602 == 1) with no hand up yet (+1613), as the
+    // title latches one; a bike (gear kind 1) of a local pad rider.
+    auto& m = memory();
+    if (air.slot && air.entry && air.gear == 1 && !sfr::nui_body_from_sensor() &&
+        !camera_player(input_player(*air.slot, two_players)) &&
+        m.load<uint8_t>(rider + 1602) == 1 && m.load<uint8_t>(rider + 1613) == 0)
+        if (const uint8_t hand = sfr::race_bike_trick_hand(load_float(air.entry + 56) - load_float(rider + 1596)))
+            m.store<uint8_t>(rider + 1613, hand);
+    __imp__sub_822BFC58(ctx, base);
+    trace_rider_air(rider, air, "after");
+}
 
 // The detector group's update (822A8AB0) runs the detectors and then the
 // title's rider-state filters, which drop a reach in many states. Like the

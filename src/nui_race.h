@@ -63,6 +63,20 @@ constexpr uint32_t race_body_size = 4788;
 // stick's up or down; 0 otherwise.
 uint32_t race_reach_bits(const RaceBody& body);
 
+// A bike's air trick (Issue #489). While the rider takes off (~0.25 s) the
+// title's air update (822BFC58, rider r3, its state at +1568) starts a
+// board's or skates' trick from the turn the trick detector (822C9938)
+// reported since take-off (+56 of the read entry less the angle it kept at
+// +1596), once that is past 50 x pi/180 either way. A bike's trick
+// ([[rider+1680]+3212]+364 == 1) ignores the turn: it comes only from a hand
+// raised on one side (the arms-up detector 822C8650's +4 bit 0x80 or 0x40,
+// kept at +1613 as 1 or 2), which counts as a turn of 110 x pi/180 that way
+// and adds to the trick's rank (822BE610). A pad has no one hand to raise,
+// so for a pad rider on a bike the left stick's turn since take-off raises
+// it: the hand (1 or 2) for that turn, or 0 while it is not past the
+// threshold that starts a board's trick.
+uint8_t race_bike_trick_hand(float turn);
+
 // Stick axis in -1..1 with the XInput dead zones (left 7849, right 8689).
 float race_axis(int16_t value, int16_t dead_zone);
 
