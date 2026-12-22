@@ -39,6 +39,7 @@ void settings_round_trip() {
     settings.fullscreen = true;
     settings.vsync = true;
     settings.sharp_scaling = true;
+    settings.smooth_motion = true;
     settings.audio = false;
     settings.volume = 35;
     settings.skip_movies = true;
@@ -73,6 +74,9 @@ void settings_round_trip() {
     require(read.fullscreen && read.vsync && !read.audio && read.volume == 35, "display and sound survive a round trip");
     require(read.sharp_scaling && !sfr::LauncherSettings{}.sharp_scaling,
             "sharp scaling survives a round trip and is off by default");
+    require(read.smooth_motion && !sfr::LauncherSettings{}.smooth_motion && value_of(read, "SFR_INTERP_PRESENT") == "1" &&
+                value_of(sfr::LauncherSettings{}, "SFR_INTERP_PRESENT") == "0" && value_of(read, "SFR_INTERP_KEEP").empty(),
+            "smooth motion survives a round trip, is off by default, and clears the experiments' switches");
     require(!read.application_menu && sfr::LauncherSettings{}.application_menu &&
                 sfr::parse_launcher_settings("").application_menu,
             "the application menu entry is on by default and its switch survives a round trip");

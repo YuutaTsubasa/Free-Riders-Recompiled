@@ -37,6 +37,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 #else
 #include <SDL.h>
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -670,7 +672,10 @@ struct NativePresentation::Impl {
         PresentFill prompts, notice;
     } present_state;
     void present_fill(const PresentFill& fill);
-    void record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued);
+    // source (with the set the blit samples it with): a pool image
+    // (SFR_INTERP_PRESENT) instead of the frame's own.
+    void record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued,
+                        plume::RenderTexture* source = nullptr, plume::RenderDescriptorSet* source_set = nullptr);
     bool present_frame(bool queued);
     float presented_aspect = 0.0f;
     std::atomic<bool> corner_anchor{false};  // set_corner_anchor
@@ -714,6 +719,9 @@ struct NativePresentation::Impl {
             if (spare_in_flight) graphics->queue().waitForCommandFence(spare_fence.get());
             spare_in_flight = false;
             try { wait_runs(); } catch (...) {}
+            for (size_t i = 0; i < show_lists.size(); ++i)
+                if (std::exchange(show_pending[i], false)) graphics->queue().waitForCommandFence(show_fences[i].get());
+            if (std::exchange(restore_pending, false)) graphics->queue().waitForCommandFence(restore_fence.get());
         }
         fence.reset();
         command_list.reset();
@@ -726,6 +734,12 @@ struct NativePresentation::Impl {
         run_after.reset();
         run_fence.reset();
         run_timer.reset();
+        for (auto& list : show_lists) list.reset();
+        for (auto& fence : show_fences) fence.reset();
+        run_restore.reset();
+        restore_fence.reset();
+        stamp_list.reset();
+        frame_timer.reset();
         held.reset();
         blend_images.clear();
         dump_list.reset();
@@ -935,6 +949,8 @@ struct NativePresentation::Impl {
         RenderBurstClock burst;  // host_thread_stats.h (HOST_THREADS)
 #endif
         for (;;) {
+            // SFR_INTERP_PRESENT: an image whose Present is due goes first.
+            pace_tick();
             const uint64_t head = queue_head.load(std::memory_order_relaxed);
             if (head != queue_tail.load(std::memory_order_seq_cst)) {
 #ifdef __ANDROID__
@@ -975,16 +991,29 @@ struct NativePresentation::Impl {
 #endif
             bool found = false;
             for (int i = 0; i < spin && !found; ++i) {
-                found = head != queue_tail.load(std::memory_order_acquire);
+                found = head != queue_tail.load(std::memory_order_acquire) || pace_due();
                 if (!found) std::this_thread::yield();
             }
             if (found) continue;
             std::unique_lock lock(queue_mutex);
             worker_sleeping.store(true, std::memory_order_seq_cst);
-            work_ready.wait(lock, [&] {
+            const auto woken = [&] {
                 return worker_stop.load(std::memory_order_seq_cst) ||
                        head != queue_tail.load(std::memory_order_seq_cst);
-            });
+            };
+            if (pace_waiting.load(std::memory_order_relaxed)) {
+                // Until a little before the next Present is due (a wait
+                // ends a millisecond or so late); the spin above takes the
+                // rest.
+                const double until = pace_next.load(std::memory_order_relaxed) - 0.0015;
+                work_ready.wait_until(lock,
+                                      std::chrono::steady_clock::time_point(
+                                          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                              std::chrono::duration<double>(until))),
+                                      woken);
+            } else {
+                work_ready.wait(lock, woken);
+            }
             worker_sleeping.store(false, std::memory_order_seq_cst);
             if (worker_stop.load(std::memory_order_seq_cst) && head == queue_tail.load(std::memory_order_seq_cst)) return;
         }
@@ -1147,10 +1176,12 @@ struct NativePresentation::Impl {
     // whatever the runs drew. The present thread on D3D12 and Vulkan only.
     // The present's copy to the window goes into a list of its own, so the
     // kept list holds the frame's draws only.
+    // SFR_INTERP_PRESENT keeps frames too (its runs are the pacer's plan).
     static uint32_t keep_count() {
         static const uint32_t count = [] {
             const char* const text = std::getenv("SFR_INTERP_KEEP");
             const long value = text && *text ? std::strtol(text, nullptr, 10) : 0;
+            if (sfr::pacing::present_enabled()) return uint32_t(max_blend_images);
             return uint32_t(value > 0 && value <= 8 ? value : 0);
         }();
         return count;
@@ -1202,7 +1233,18 @@ struct NativePresentation::Impl {
     sfr::interp::Reason blend_reason = sfr::interp::Reason::not_racing;
     static constexpr uint32_t max_blend_images = 8;
     std::unique_ptr<plume::RenderTexture> held;
-    std::vector<std::unique_ptr<plume::RenderTexture>> blend_images;
+    // A run's image, at the size of the frame's image. Showing them, each
+    // also has what the blit to the window samples it with, and is taken
+    // from the pool until it has been shown or given up (queued).
+    struct BlendImage {
+        std::unique_ptr<plume::RenderTexture> texture;
+        std::unique_ptr<plume::RenderTextureView> view;
+        std::unique_ptr<plume::RenderDescriptorSet> set;
+        bool queued = false;
+    };
+    std::vector<BlendImage> blend_images;
+    // The images the runs of this frame drew (the dump's).
+    std::vector<plume::RenderTexture*> run_images;
     uint32_t blend_width = 0, blend_height = 0;
     struct BlendLog {
         uint64_t frames = 0, measured = 0, considered = 0, blended = 0, runs = 0, draws = 0, written = 0;
@@ -1220,6 +1262,68 @@ struct NativePresentation::Impl {
     } blend_dump;
     std::unique_ptr<plume::RenderCommandList> dump_list;
     std::unique_ptr<plume::RenderCommandFence> dump_fence;
+    // SFR_INTERP_PRESENT (step 8, the launcher's Smooth motion): in a race on
+    // a display faster than 61 Hz the images are shown at his pacer's times
+    // (his time_images, pace_enqueue and flush_time). A race frame's runs
+    // follow its plan, each blended at its slot's t into an image of the
+    // pool, and the real frame is copied into one; each waits in the
+    // pacer's queue (pacing_probe.h) until its Present is due, and is then
+    // drawn into the window (record_present) and presented by the present
+    // thread, between and around the work it records. Outside the race, and
+    // at 61 Hz or less, frames are presented as they always were.
+    bool pace_present = false;
+    bool pace_frame = false;  // the frame present_frame is on goes through the pacer
+    // Nothing could be shown (61 Hz or less, no rate known yet, Vulkan with
+    // VSync on): the renderer notes no draws and no frame is kept, so Smooth
+    // motion costs nothing there. Set by the present thread every frame.
+    std::atomic<bool> pace_idle{true};
+    sfr::pacing::PacePlan pace_plan;
+    static constexpr uint32_t max_pace_images = 16;
+    // The guest's thread drops the queue (pace_stop) before it touches the
+    // swap chain; the present thread holds this while it presents.
+    std::recursive_mutex pace_mutex;
+    std::atomic<bool> pace_waiting{false};
+    std::atomic<double> pace_next{-1};
+    std::array<std::unique_ptr<plume::RenderCommandList>, 4> show_lists;
+    std::array<std::unique_ptr<plume::RenderCommandFence>, 4> show_fences;
+    std::array<bool, 4> show_pending{};
+    uint32_t show_index = 0;
+    // The held image goes back after the runs in a list of its own: which
+    // run is the last is only known once they have been admitted.
+    std::unique_ptr<plume::RenderCommandList> run_restore;
+    std::unique_ptr<plume::RenderCommandFence> restore_fence;
+    bool restore_pending = false;
+    // The real frame's GPU time (his image_cost, from each frame's timing):
+    // a list with a timestamp before the frame's and one at the end of its
+    // present list, read once they are done.
+    std::unique_ptr<plume::RenderCommandList> stamp_list;
+    std::unique_ptr<plume::RenderQueryPool> frame_timer;
+    bool frame_timed = false;
+    bool read_frame_timer();
+    // What the window shows around the image, as of the last paced frame
+    // (present_state is the guest's to write meanwhile).
+    decltype(present_state) pace_state;
+    double pace_vblank_at = 0;
+    static double pace_seconds() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    bool pace_due() const {
+        return pace_waiting.load(std::memory_order_relaxed) && pace_seconds() >= pace_next.load(std::memory_order_relaxed);
+    }
+    bool fence_done(plume::RenderCommandFence* fence) const;
+    void pace_tick();
+    void pace_flush();
+    bool pace_room();
+    bool pace_token = false;
+    double pace_last_present = 0;
+    void pace_show(const sfr::pacing::PaceEntry& entry);
+    uint32_t pace_take_image();
+    void pace_free(uint32_t image);
+    void pace_drop_all();
+    void pace_stop();
+    std::unique_lock<std::recursive_mutex> pace_settle();
+    void pace_sample_display();
+    void record_real(uint32_t image);
     static const std::string& blend_dump_folder() {
         static const std::string folder = [] {
             const char* text = std::getenv("SFR_INTERP_BLEND_DUMP");
@@ -2164,6 +2268,27 @@ NativePresentation::NativePresentation(NativeGraphics& graphics, uint32_t width,
                   << (sfr::pacing::probe_enabled() ? " (as planned by the pacer)" : "") << '\n';
         impl.blending = sfr::interp::blend_enabled();
         if (impl.blending) std::cerr << "INTERP_BLEND on\n";
+        impl.pace_present = impl.blending && sfr::pacing::present_enabled();
+        if (impl.pace_present) {
+            for (size_t i = 0; i < impl.show_lists.size(); ++i) {
+                impl.show_lists[i] = graphics.queue().createCommandList();
+                impl.show_fences[i] = graphics.device().createCommandFence();
+                if (!impl.show_lists[i] || !impl.show_fences[i]) unavailable("paced present command lists");
+            }
+            impl.run_restore = graphics.queue().createCommandList();
+            impl.restore_fence = graphics.device().createCommandFence();
+            impl.stamp_list = graphics.queue().createCommandList();
+            impl.frame_timer = graphics.device().createQueryPool(2);
+            if (!impl.run_restore || !impl.restore_fence || !impl.stamp_list) unavailable("paced present command lists");
+#ifdef _WIN32
+            // One paced Present in flight at most (pace_room); nothing waits
+            // for this object outside the pacer.
+            if (d3d12) static_cast<plume::D3D12SwapChain*>(impl.swap_chain.get())->d3d->SetMaximumFrameLatency(1);
+#endif
+            std::cerr << "INTERP_PRESENT on\n";
+        }
+    } else if (sfr::pacing::present_enabled()) {
+        std::cerr << "INTERP_PRESENT off: it needs the present thread and D3D12 or Vulkan\n";
     } else if (sfr::interp::blend_enabled()) {
         std::cerr << "INTERP_BLEND off: it runs kept frames (SFR_INTERP_KEEP, the present thread, D3D12 or Vulkan)\n";
     }
@@ -2774,8 +2899,10 @@ bool NativePresentation::Impl::present_refused() {
 
 #if defined(__ANDROID__) || defined(SFR_IOS)
 bool NativePresentation::Impl::rebuild_surface() {
+    pace_stop();
     flush();
     wait_presentation_queue();
+    const auto pace_lock = pace_settle();
     blit_targets.clear();
     swap_chain.reset();
 #ifdef __ANDROID__
@@ -2887,15 +3014,17 @@ void NativePresentation::Impl::present_fill(const PresentFill& fill) {
                                      uint32_t((std::min)(size_t(16), run.count - offset)));
 }
 
-void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued) {
-    const auto& frame = present_state;
-    if (gpu_pass_timing()) {
+void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture, uint32_t texture_index, bool queued,
+                                              plume::RenderTexture* source, plume::RenderDescriptorSet* source_set) {
+    const auto& frame = source ? pace_state : present_state;
+    auto* const image = source ? source : color.get();
+    if (!source && gpu_pass_timing()) {
         command_list->setFramebuffer(nullptr);  // ends the frame's last pass first
         mark_pass(blit_category);
     }
     if (frame.stretch) {
         const std::array<plume::RenderTextureBarrier, 2> draw_barriers{
-            plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::SHADER_READ),
+            plume::RenderTextureBarrier(image, plume::RenderTextureLayout::SHADER_READ),
             plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COLOR_WRITE)};
         command_list->barriers(plume::RenderBarrierStage::GRAPHICS, draw_barriers.data(), 2);
         command_list->setFramebuffer(blit_targets[texture_index].get());
@@ -2905,7 +3034,7 @@ void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture
         command_list->setScissors(&scissor, 1);
         command_list->setGraphicsPipelineLayout(blit_layout.get());
         command_list->setPipeline(blit_pipeline.get());
-        command_list->setGraphicsDescriptorSet(blit_texture.get(), 0);
+        command_list->setGraphicsDescriptorSet(source ? source_set : blit_texture.get(), 0);
         command_list->setGraphicsDescriptorSet(blit_sampler.get(), 1);
         command_list->setGraphicsPushConstants(0, frame.constants.data());
         command_list->drawInstanced(3, 1, 0, 0);
@@ -2924,13 +3053,27 @@ void NativePresentation::Impl::record_present(plume::RenderTexture* swap_texture
         command_list->setFramebuffer(nullptr);
     } else {
         const std::array<plume::RenderTextureBarrier, 2> copy_barriers{
-            plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COPY_SOURCE),
+            plume::RenderTextureBarrier(image, plume::RenderTextureLayout::COPY_SOURCE),
             plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::COPY_DEST)};
         command_list->barriers(plume::RenderBarrierStage::COPY, copy_barriers.data(), 2);
-        command_list->copyTexture(swap_texture, color.get());
+        command_list->copyTexture(swap_texture, image);
     }
     command_list->barriers(plume::RenderBarrierStage::NONE,
         plume::RenderTextureBarrier(swap_texture, plume::RenderTextureLayout::PRESENT));
+    if (!source)
+        command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+            plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE));
+}
+
+// SFR_INTERP_PRESENT: the real frame's image is copied into a pool image, in
+// the frame's own lists, to be shown at its time.
+void NativePresentation::Impl::record_real(uint32_t index) {
+    auto* image = blend_images[index].texture.get();
+    const std::array<plume::RenderTextureBarrier, 2> copy_barriers{
+        plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COPY_SOURCE),
+        plume::RenderTextureBarrier(image, plume::RenderTextureLayout::COPY_DEST)};
+    command_list->barriers(plume::RenderBarrierStage::COPY, copy_barriers.data(), 2);
+    command_list->copyTexture(image, color.get());
     command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
         plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE));
 }
@@ -3093,6 +3236,13 @@ void NativePresentation::Impl::change_states(plume::RenderCommandList& list,
 void NativePresentation::Impl::wait_runs() {
     if (!run_pending) return;
     run_pending = false;
+    // Showing the images: what is due is presented meanwhile (his
+    // pace_wait_fence).
+    if (pace_present)
+        while (!fence_done(run_fence.get())) {
+            pace_tick();
+            std::this_thread::yield();
+        }
     graphics->queue().waitForCommandFence(run_fence.get());
     if (!run_timer) return;
     run_timer->queryResults();
@@ -3100,6 +3250,9 @@ void NativePresentation::Impl::wait_runs() {
     if (!r || r[1] < r[0]) return;
     keep_log.gpu_ms += double(r[1] - r[0]) / 1e6;
     ++keep_log.timed;
+    // A run draws the whole frame again: what a blended image costs (his
+    // blend_cost).
+    if (pace_present && pacing_probe) pacing_probe->blend_cost(double(r[1] - r[0]) / 1e9);
 }
 
 // SFR_INTERP_BLEND: the frame the guest's thread handed over arrives. It is
@@ -3134,7 +3287,11 @@ void NativePresentation::Impl::blend_arrive() {
 bool NativePresentation::Impl::ensure_blend_images(uint32_t count) {
     if (!color) return false;
     if (held && (blend_width != render_width || blend_height != render_height)) {
+        pace_drop_all();  // their images go
         wait_runs();
+        for (uint32_t i = 0; i < show_lists.size(); ++i)
+            if (std::exchange(show_pending[i], false)) graphics->queue().waitForCommandFence(show_fences[i].get());
+        if (std::exchange(restore_pending, false)) graphics->queue().waitForCommandFence(restore_fence.get());
         held.reset();
         blend_images.clear();
     }
@@ -3149,13 +3306,254 @@ bool NativePresentation::Impl::ensure_blend_images(uint32_t count) {
         blend_height = render_height;
     }
     while (blend_images.size() < count) {
-        blend_images.push_back(make());
-        if (!blend_images.back()) {
-            blend_images.pop_back();
-            return false;
+        BlendImage image;
+        image.texture = make();
+        if (!image.texture) return false;
+        if (pace_present) {
+            // What the blit to the window samples (build_blit's set 0).
+            image.view = image.texture->createTextureView(
+                plume::RenderTextureViewDesc::Texture2D(plume::RenderFormat::B8G8R8A8_UNORM));
+            plume::RenderDescriptorSetBuilder textures;
+            textures.begin();
+            textures.addTexture(0);
+            textures.end();
+            image.set = textures.create(&graphics->device());
+            if (!image.view || !image.set) return false;
+            image.set->setTexture(0, image.texture.get(), plume::RenderTextureLayout::SHADER_READ, image.view.get());
         }
+        blend_images.push_back(std::move(image));
     }
     return true;
+}
+
+// A free image of the pool (made when none is), taken until it has been
+// shown or given up; ~0u when there is none to be had.
+uint32_t NativePresentation::Impl::pace_take_image() {
+    for (uint32_t i = 0; i < blend_images.size(); ++i)
+        if (!blend_images[i].queued) {
+            blend_images[i].queued = true;
+            return i;
+        }
+    if (blend_images.size() >= max_pace_images || !ensure_blend_images(uint32_t(blend_images.size()) + 1)) return ~0u;
+    blend_images.back().queued = true;
+    return uint32_t(blend_images.size() - 1);
+}
+
+// Whatever reads or writes the image later is submitted after what showed
+// it, and its barriers wait for that.
+void NativePresentation::Impl::pace_free(uint32_t image) {
+    if (image < blend_images.size()) blend_images[image].queued = false;
+}
+
+void NativePresentation::Impl::pace_drop_all() {
+    if (!pacing_probe) return;
+    std::lock_guard lock(pace_mutex);
+    std::vector<uint32_t> images;
+    pacing_probe->drop_all(images);
+    for (const uint32_t image : images) pace_free(image);
+    pace_waiting.store(false, std::memory_order_relaxed);
+}
+
+// The guest's thread is about to touch the swap chain (a resize, a present
+// of its own): nothing waiting is shown any more.
+void NativePresentation::Impl::pace_stop() {
+    if (pace_present) pace_drop_all();
+}
+
+// Before the swap chain is resized, once the present thread has drawn what it
+// was given (flush): what it queued meanwhile goes too, the window's images
+// are no longer drawn, and nothing is shown until the lock is let go.
+std::unique_lock<std::recursive_mutex> NativePresentation::Impl::pace_settle() {
+    std::unique_lock lock(pace_mutex, std::defer_lock);
+    if (!pace_present) return lock;
+    lock.lock();
+    pace_drop_all();
+    for (size_t i = 0; i < show_lists.size(); ++i)
+        if (std::exchange(show_pending[i], false)) graphics->queue().waitForCommandFence(show_fences[i].get());
+    return lock;
+}
+
+bool NativePresentation::Impl::fence_done(plume::RenderCommandFence* fence) const {
+#ifdef _WIN32
+    if (graphics->backend() == GraphicsBackend::d3d12) {
+        const auto* native = static_cast<const plume::D3D12CommandFence*>(fence);
+        return native->d3d->GetCompletedValue() + 1 >= native->fenceValue;
+    }
+#endif
+    if (graphics->backend() == GraphicsBackend::vulkan) {
+        const auto* native = static_cast<const plume::VulkanCommandFence*>(fence);
+        return vkGetFenceStatus(native->device->vk, native->vk) == VK_SUCCESS;
+    }
+    return true;
+}
+
+// The last timed frame's GPU time, once its lists are done (the guest's
+// thread may have waited for its fence already, so Vulkan asks the queries).
+bool NativePresentation::Impl::read_frame_timer() {
+    if (!frame_timed) return true;
+    bool done = false;
+#ifdef _WIN32
+    if (graphics->backend() == GraphicsBackend::d3d12) done = fence_done(fence.get());
+#endif
+    if (graphics->backend() == GraphicsBackend::vulkan) {
+        auto* pool = static_cast<plume::VulkanQueryPool*>(frame_timer.get());
+        uint64_t ticks[2]{};
+        done = vkGetQueryPoolResults(pool->device->vk, pool->vk, 0, 2, sizeof ticks, ticks, sizeof(uint64_t),
+                                     VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    }
+    if (!done) return false;
+    frame_timed = false;
+    frame_timer->queryResults();
+    const uint64_t* r = frame_timer->getResults();
+    if (r && r[1] > r[0] && r[1] - r[0] < 100000000ull) pacing_probe->image_cost(double(r[1] - r[0]) / 1e9);
+    return true;
+}
+
+// The present thread, between the work it records and while it waits: the
+// images whose Present is due.
+void NativePresentation::Impl::pace_tick() {
+    if (!pace_due()) return;
+    std::lock_guard lock(pace_mutex);
+    pace_flush();
+}
+
+void NativePresentation::Impl::pace_flush() {
+    if (!pacing_probe) return;
+    sfr::pacing::PaceEntry entry;
+    bool no_room = false;
+    for (;;) {
+        const double now = pace_seconds();
+        auto turn = pacing_probe->turn(now, entry, false);
+        if (turn == sfr::pacing::PaceTurn::drop) {
+            pace_free(entry.image);
+            continue;
+        }
+        if (turn == sfr::pacing::PaceTurn::none || now < entry.issue) break;
+        // Due: only with room for it in the swap chain, so that the GPU never
+        // waits for a window image (his latency token).
+        if (!pace_room()) {
+            no_room = true;
+            break;
+        }
+        turn = pacing_probe->turn(now, entry, true);
+        if (turn == sfr::pacing::PaceTurn::drop) pace_free(entry.image);
+        else if (turn == sfr::pacing::PaceTurn::show) pace_show(entry);
+    }
+    double next = pacing_probe->next_issue();
+    // Asked again a little later, not in a loop.
+    if (no_room) next = (std::max)(next, pace_seconds() + 0.0005);
+    pace_next.store(next, std::memory_order_relaxed);
+    pace_waiting.store(next >= 0, std::memory_order_relaxed);
+}
+
+// D3D12: the swap chain's frame latency object (one Present in flight, set
+// where the pacer is made) has a credit; it is held from when it is taken
+// until the Present. A swap chain that never answers is waited for after 2 s.
+bool NativePresentation::Impl::pace_room() {
+#ifdef _WIN32
+    if (graphics->backend() != GraphicsBackend::d3d12 || pace_token) return true;
+    HANDLE latency = static_cast<plume::D3D12SwapChain*>(swap_chain.get())->waitableObject;
+    if (!latency) return true;
+    const double now = pace_seconds();
+    if (WaitForSingleObject(latency, 0) == WAIT_OBJECT_0 ||
+        (pace_last_present > 0 && now - pace_last_present > 2 && WaitForSingleObject(latency, 1000) == WAIT_OBJECT_0)) {
+        pace_token = true;
+        return true;
+    }
+    return false;
+#else
+    return true;
+#endif
+}
+
+// His pace_show and present_time: the image is drawn into the window's next
+// image in a list of its own, and presented.
+void NativePresentation::Impl::pace_show(const sfr::pacing::PaceEntry& entry) {
+    const uint32_t index = show_index;
+    show_index = (show_index + 1) % uint32_t(show_lists.size());
+    if (std::exchange(show_pending[index], false)) graphics->queue().waitForCommandFence(show_fences[index].get());
+    uint32_t texture_index = 0;
+    plume::RenderCommandSemaphore* acquired_signal = nullptr;
+    plume::RenderCommandSemaphore* rendered_signal = nullptr;
+    if (!acquired.empty()) {
+        acquired_signal = acquired[next_acquired].get();
+        next_acquired = (next_acquired + 1) % uint32_t(acquired.size());
+    }
+    if (!swap_chain || entry.image >= blend_images.size() || !swap_chain->acquireTexture(acquired_signal, &texture_index) ||
+        texture_index >= swap_chain->getTextureCount() || (acquired_signal && texture_index >= rendered.size()) ||
+        texture_index >= blit_targets.size()) {
+        pace_free(entry.image);
+        pacing_probe->slot_lost();
+        return;
+    }
+    if (acquired_signal) rendered_signal = rendered[texture_index].get();
+    auto* swap_texture = swap_chain->getTexture(texture_index);
+    auto& image = blend_images[entry.image];
+    auto& list = show_lists[index];
+    std::swap(command_list, list);
+    command_list->begin();
+    record_present(swap_texture, texture_index, true, image.texture.get(), image.set.get());
+    command_list->end();
+    std::swap(command_list, list);
+    const plume::RenderCommandList* lists[] = {list.get()};
+    graphics->queue().executeCommandLists(lists, 1, acquired_signal ? &acquired_signal : nullptr, acquired_signal ? 1 : 0,
+                                          rendered_signal ? &rendered_signal : nullptr, rendered_signal ? 1 : 0,
+                                          show_fences[index].get());
+    show_pending[index] = true;
+    pace_free(entry.image);
+    const double called = pace_seconds();
+    uint32_t count = 0;
+    bool presented = false;
+#ifdef _WIN32
+    if (graphics->backend() == GraphicsBackend::d3d12) {
+        // Made during the refresh before the image's own (the pacer's queued
+        // model), with sync interval 0 and no tearing: the image is shown at
+        // the next refresh, and a Present never waits for one, nor holds
+        // the GPU's queue up (his sync interval 1 did here, in a window).
+        auto* chain = static_cast<plume::D3D12SwapChain*>(swap_chain.get())->d3d;
+        presented = SUCCEEDED(chain->Present(0, 0));
+        UINT sent = 0;
+        if (SUCCEEDED(chain->GetLastPresentCount(&sent))) count = sent;
+    } else
+#endif
+        presented = swap_chain->present(texture_index, rendered_signal ? &rendered_signal : nullptr, rendered_signal ? 1 : 0);
+    const double returned = pace_seconds();
+    pace_token = false;
+    pace_last_present = returned;
+    if (!presented) {
+        pacing_probe->slot_lost();
+        resize_swap_chain = true;
+        return;
+    }
+    pacing_probe->presented(entry, called, returned, count);
+#ifdef _WIN32
+    if (graphics->backend() == GraphicsBackend::d3d12) {
+        // What reached the screen, and when (a window that is composed has
+        // no statistics: then nothing is learned from them).
+        auto* chain = static_cast<plume::D3D12SwapChain*>(swap_chain.get())->d3d;
+        DXGI_FRAME_STATISTICS stats{};
+        LARGE_INTEGER frequency{};
+        if (SUCCEEDED(chain->GetFrameStatistics(&stats)) && stats.PresentCount && QueryPerformanceFrequency(&frequency))
+            pacing_probe->flip(stats.PresentCount, double(stats.SyncQPCTime.QuadPart) / double(frequency.QuadPart),
+                               stats.SyncRefreshCount);
+    }
+#endif
+}
+
+// The window's display and its composition clock, once a second.
+void NativePresentation::Impl::pace_sample_display() {
+    const double now = pace_seconds();
+    if (now - pace_vblank_at < 1) return;
+    pace_vblank_at = now;
+#ifdef _WIN32
+    DWM_TIMING_INFO timing{};
+    timing.cbSize = sizeof timing;
+    LARGE_INTEGER frequency{};
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod &&
+        QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
+        pacing_probe->vblank(double(timing.qpcRefreshPeriod) / double(frequency.QuadPart),
+                             double(timing.qpcVBlank) / double(frequency.QuadPart));
+#endif
 }
 
 // Copies the frame's image into image (from_color) or back, inside a run's
@@ -3198,14 +3596,23 @@ void NativePresentation::Impl::color_copy(plume::RenderCommandList& list, plume:
 // the runs draw over is held and put back after the last run, and each run's
 // image is copied into one of its own.
 void NativePresentation::Impl::run_kept() {
+    run_images.clear();
     if (!kept.valid) return;
     kept.valid = false;
     if (!probe_racing) {
         ++keep_log.unused;
         return;
     }
-    uint32_t runs =
-        sfr::interp::kept_runs(keep_count(), pacing_probe ? int(pacing_probe->planned_blends()) : -1);
+    // Showing the images (SFR_INTERP_PRESENT): a run for each blended slot of
+    // the frame's plan, at its t.
+    std::array<sfr::pacing::PaceSlot, 6> slots{};
+    uint32_t slot_count = 0;
+    if (pace_frame)
+        for (uint32_t i = 0; i < pace_plan.count; ++i)
+            if (!pace_plan.slots[i].real) slots[slot_count++] = pace_plan.slots[i];
+    uint32_t runs = pace_frame
+        ? slot_count
+        : sfr::interp::kept_runs(keep_count(), pacing_probe ? int(pacing_probe->planned_blends()) : -1);
     if (!runs) {
         ++keep_log.unused;
         return;
@@ -3221,7 +3628,7 @@ void NativePresentation::Impl::run_kept() {
         ++blend_log.reasons[std::min<size_t>(size_t(reason), blend_log.reasons.size() - 1)];
         if (reason != sfr::interp::Reason::blend) return;
         runs = (std::min)(runs, max_blend_images);
-        if (!ensure_blend_images(runs)) return;
+        if (!ensure_blend_images(pace_frame ? 0 : runs)) return;
         a = blend_kept.get();
         context = sfr::interp::context(*a, *b);
         color_last = color_now = tracked_state(color.get());
@@ -3247,44 +3654,93 @@ void NativePresentation::Impl::run_kept() {
     const auto before = sfr::interp::before_run(kept.textures, undefined);
     const auto after = sfr::interp::after_run(kept.textures);
     auto& log = keep_log;
+    // Showing the images, each slot is admitted again as its run is about to
+    // start (his time_images): one that can no longer make its refresh, or
+    // would push the next logic frame back, is left out.
+    const auto admit = [&](sfr::pacing::PaceSlot& slot) { return pacing_probe->admit(slot, pace_seconds(), true); };
+    bool held_taken = false;
+    uint32_t done = 0;
     for (uint32_t run = 0; run < runs; ++run) {
+        sfr::pacing::PaceSlot slot{};
+        uint32_t image = run;
+        if (pace_frame) {
+            slot = slots[run];
+            pace_tick();
+            if (!admit(slot)) continue;
+            image = pace_take_image();
+            if (image == ~0u) {
+                pacing_probe->slot_lost();
+                continue;
+            }
+        }
         const auto wait_start = clock::now();
         wait_runs();
         const auto start = clock::now();
         log.wait_ms += ms(start - wait_start);
-        if (run == 0) log.lag_ms += ms(start - kept.submitted);
+        if (done == 0) log.lag_ms += ms(start - kept.submitted);
+        if (pace_frame && !admit(slot)) {
+            pace_free(image);
+            continue;
+        }
         if (a) {
             // The GPU is done with the kept frame's constants: its own
             // submission finished before the guest's thread handed this
             // frame over (wait_in_flight), and the run before just now.
-            const double t = sfr::interp::blend_t(run, runs);
+            const double t = pace_frame ? slot.t : sfr::interp::blend_t(run, runs);
             blend_log.written += sfr::interp::patch(*a, *b, blend_pairs, context, t);
-            blend_log.patch_ms += ms(clock::now() - start);
+            const double patch_ms = ms(clock::now() - start);
+            blend_log.patch_ms += patch_ms;
+            if (pace_frame) pacing_probe->patch_cost(patch_ms / 1000);
             ++blend_log.runs;
             if (blend_dump.due) blend_dump.t.push_back(t);
         }
+        auto* target = a ? blend_images[image].texture.get() : nullptr;
         run_before->begin();
         if (run_timer) {
             run_before->resetQueryPool(run_timer.get(), 0, 2);
             run_before->writeTimestamp(run_timer.get(), 0);
         }
-        if (a && run == 0) color_copy(*run_before, held.get(), color_now, true);
+        if (a && !held_taken) color_copy(*run_before, held.get(), color_now, true);
+        held_taken = held_taken || a;
         change_states(*run_before, before);
         run_before->end();
         run_after->begin();
-        if (a) color_copy(*run_after, blend_images[run].get(), color_last, true);
+        if (a) color_copy(*run_after, target, color_last, true);
         change_states(*run_after, after);
-        if (a && run + 1 == runs) color_copy(*run_after, held.get(), color_now, false);
+        if (a && !pace_frame && run + 1 == runs) color_copy(*run_after, held.get(), color_now, false);
         if (run_timer) run_after->writeTimestamp(run_timer.get(), 1);
         run_after->end();
         const plume::RenderCommandList* lists[] = {run_before.get(), kept.list, run_after.get()};
         graphics->queue().executeCommandLists(lists, 3, nullptr, 0, nullptr, 0, run_fence.get());
         run_pending = true;
+        ++done;
+        if (a) run_images.push_back(target);
+        if (pace_frame) {
+            pacing_probe->started(slot, pace_seconds());
+            std::lock_guard lock(pace_mutex);
+            pacing_probe->enqueue(image, probe_frame, slot);
+            pace_next.store(pacing_probe->next_issue(), std::memory_order_relaxed);
+            pace_waiting.store(true, std::memory_order_relaxed);
+        }
+    }
+    // Which run was the last is known only now: the held image goes back in
+    // a list of its own, before the new frame's.
+    if (pace_frame && held_taken) {
+        if (std::exchange(restore_pending, false)) graphics->queue().waitForCommandFence(restore_fence.get());
+        run_restore->begin();
+        color_copy(*run_restore, held.get(), color_now, false);
+        run_restore->end();
+        graphics->queue().executeCommandLists(run_restore.get(), restore_fence.get());
+        restore_pending = true;
+    }
+    if (!done) {
+        ++log.unused;
+        return;
     }
     ++log.run_frames;
-    log.runs += runs;
-    log.before += before.size() * runs;
-    log.after += after.size() * runs;
+    log.runs += done;
+    log.before += before.size() * done;
+    log.after += after.size() * done;
 }
 
 // Readbacks of same-sized BGRA images (the frame's and the blend images), in
@@ -3367,10 +3823,10 @@ std::vector<std::vector<uint8_t>> NativePresentation::Impl::read_textures(
 // <present>-a-real.bmp, <present>-b<run>-t<t>.bmp and <present>-c-real.bmp.
 void NativePresentation::Impl::dump_blend() {
     blend_dump.due = false;
-    if (!held || blend_dump.t.empty() || blend_dump.t.size() > blend_images.size()) return;
+    if (!held || blend_dump.t.empty() || blend_dump.t.size() != run_images.size()) return;
     wait_runs();
     std::vector<plume::RenderTexture*> textures{held.get()};
-    for (size_t run = 0; run < blend_dump.t.size(); ++run) textures.push_back(blend_images[run].get());
+    for (auto* image : run_images) textures.push_back(image);
     textures.push_back(color.get());
     const auto images = read_textures(textures);
     const std::filesystem::path folder(blend_dump_folder());
@@ -3446,12 +3902,40 @@ void NativePresentation::Impl::log_keep() {
 bool NativePresentation::Impl::present_frame(bool queued) {
     probe_arrive();
     if (queued) replay_frame();
+    // SFR_INTERP_PRESENT: a race frame on a display faster than 61 Hz goes
+    // through the pacer; any other frame is presented at once, and what was
+    // still waiting is not shown. Vulkan's swap chain with VSync on (FIFO)
+    // is left alone: presenting ahead filled its queue and the present
+    // thread waited for images (measured), so it shows real frames only.
+    pace_frame = false;
+    if (pace_present && pacing_probe) {
+        pace_sample_display();
+        const bool d3d12 = graphics->backend() == GraphicsBackend::d3d12;
+        // The swap chain's mode can change when it is resized: D3D12 presents
+        // a refresh ahead (pace_show), Vulkan without VSync at the image's
+        // refresh.
+        pacing_probe->presenting(d3d12);
+        const bool idle = !swap_chain || pacing_probe->real_only() || (!d3d12 && swap_chain->isVsyncEnabled());
+        pace_idle.store(idle, std::memory_order_relaxed);
+        if (queued && probe_racing && !idle)
+            pace_frame = true;
+        else
+            pace_stop();
+    }
     // SFR_INTERP_KEEP: the frame kept last time runs again before this one is
     // submitted; this one is kept if it is a whole race frame.
     bool keep = false;
     if (third_list) {
         if (queued) {
             if (blending) blend_arrive();
+            if (pace_frame) {
+                // His time_images: blended images only for a pair his policy
+                // takes; the real one keeps to its display time either way.
+                pace_state = present_state;
+                const bool blend = kept.valid && blend_kept && blend_current && blend_kept == blend_last &&
+                                   blend_reason == sfr::interp::Reason::blend;
+                pace_plan = pacing_probe->plan(pace_seconds(), blend, true);
+            }
             run_kept();
         } else {
             kept.valid = false;  // a present on the guest's thread: the lists do not turn as kept frames need
@@ -3462,7 +3946,8 @@ bool NativePresentation::Impl::present_frame(bool queued) {
             blend_current.reset();
             blend_kept.reset();
         }
-        keep = queued && probe_racing && !frame_broken && list_begun;
+        keep = queued && probe_racing && !frame_broken && list_begun &&
+               !(pace_present && pace_idle.load(std::memory_order_relaxed));
         frame_broken = false;
         if (queued && probe_racing) ++keep_log.frames;
     }
@@ -3480,6 +3965,14 @@ bool NativePresentation::Impl::present_frame(bool queued) {
     uint32_t texture_index = 0;
     plume::RenderCommandSemaphore* acquired_signal = nullptr;
     plume::RenderCommandSemaphore* rendered_signal = nullptr;
+    plume::RenderTexture* swap_texture = nullptr;
+    // Paced, the real image is copied into one of the pool's, which is shown
+    // later; nothing of the window is touched here.
+    uint32_t real_image = ~0u;
+    if (pace_frame) {
+        for (uint32_t i = 0; i < pace_plan.count && real_image == ~0u; ++i)
+            if (pace_plan.slots[i].real) real_image = pace_take_image();
+    } else {
     if (!acquired.empty()) {
         acquired_signal = acquired[next_acquired].get();
         next_acquired = (next_acquired + 1) % uint32_t(acquired.size());
@@ -3510,13 +4003,22 @@ bool NativePresentation::Impl::present_frame(bool queued) {
         (acquired_signal && texture_index >= rendered.size()))
         throw std::runtime_error("acquired native presentation image index is out of range");
     if (acquired_signal) rendered_signal = rendered[texture_index].get();
-    auto* swap_texture = swap_chain->getTexture(texture_index);
+    swap_texture = swap_chain->getTexture(texture_index);
     if (!swap_texture)
         throw std::runtime_error("acquired native presentation texture is unavailable");
 #ifdef _WIN32
     if (graphics->backend() == GraphicsBackend::d3d12 && !static_cast<plume::D3D12Texture*>(swap_texture)->d3d)
         throw std::runtime_error("acquired native presentation texture is unavailable");
 #endif
+    }
+    // Paced, the frame's GPU time is measured when the last measurement has
+    // been read.
+    const bool stamp = pace_frame && frame_timer && read_frame_timer();
+    const auto record = [&](bool end_stamp) {
+        if (!pace_frame) record_present(swap_texture, texture_index, queued);
+        else if (real_image != ~0u) record_real(real_image);
+        if (end_stamp) command_list->writeTimestamp(frame_timer.get(), 1);
+    };
 
     // The copy to the swap-chain texture follows the frame's draws in their
     // own list; pipelined, the frame is submitted without waiting for it.
@@ -3539,12 +4041,21 @@ bool NativePresentation::Impl::present_frame(bool queued) {
         present_index ^= 1;
         std::swap(command_list, present);
         command_list->begin();
-        record_present(swap_texture, texture_index, queued);
+        record(stamp);
         command_list->end();
         std::swap(command_list, present);
         for (auto& texture : kept.textures) texture.now = tracked_state(texture.resource);
-        const plume::RenderCommandList* lists[] = {command_list.get(), present.get()};
-        graphics->queue().executeCommandLists(lists, 2, acquired_signal ? &acquired_signal : nullptr,
+        if (stamp) {
+            stamp_list->begin();
+            stamp_list->resetQueryPool(frame_timer.get(), 0, 2);
+            stamp_list->writeTimestamp(frame_timer.get(), 0);
+            stamp_list->end();
+            frame_timed = true;
+        }
+        const plume::RenderCommandList* stamped[] = {stamp_list.get(), command_list.get(), present.get()};
+        const plume::RenderCommandList* const* lists = stamp ? stamped : stamped + 1;
+        graphics->queue().executeCommandLists(const_cast<const plume::RenderCommandList**>(lists), stamp ? 3 : 2,
+                                              acquired_signal ? &acquired_signal : nullptr,
                                               acquired_signal ? 1 : 0, rendered_signal ? &rendered_signal : nullptr,
                                               rendered_signal ? 1 : 0, fence.get());
         wait_semaphore = signal_semaphore = nullptr;
@@ -3555,7 +4066,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
         kept.submitted = std::chrono::steady_clock::now();
         ++keep_log.kept;
     } else {
-        record_present(swap_texture, texture_index, queued);
+        record(false);
         wait_semaphore = acquired_signal;
         signal_semaphore = rendered_signal;
         if (queued) send_queued();
@@ -3572,6 +4083,33 @@ bool NativePresentation::Impl::present_frame(bool queued) {
     }
     if (blend_dump.due) dump_blend();
     if (third_list && probe_racing) log_keep();
+    if (pace_frame) {
+        // His real slot: admitted once its list is submitted, and shown at
+        // its time; a frame without one (the next frame reaches the same
+        // refresh) is never shown, but the next starts from it.
+        const double now = pace_seconds();
+        pacing_probe->real_submitted(now);
+        for (uint32_t i = 0; i < pace_plan.count; ++i) {
+            auto slot = pace_plan.slots[i];
+            if (!slot.real) continue;
+            if (real_image == ~0u) {
+                pacing_probe->slot_lost();
+            } else if (!pacing_probe->admit(slot, now, false)) {
+                pace_free(real_image);
+            } else {
+                pacing_probe->real_queued(slot);
+                std::lock_guard lock(pace_mutex);
+                pacing_probe->enqueue(real_image, probe_frame, slot);
+                pace_next.store(pacing_probe->next_issue(), std::memory_order_relaxed);
+                pace_waiting.store(true, std::memory_order_relaxed);
+            }
+            real_image = ~0u;
+            break;
+        }
+        if (real_image != ~0u) pace_free(real_image);
+        pace_tick();
+        return true;
+    }
     if (!swap_chain->present(texture_index, rendered_signal ? &rendered_signal : nullptr, rendered_signal ? 1 : 0)) {
 #ifdef __ANDROID__
         std::cerr << "NATIVE_PRESENTATION present_refused result=" << swap_chain_result(true)
@@ -3599,7 +4137,7 @@ bool NativePresentation::keeps_frames() { return Impl::keep_count() != 0; }
 
 interp::LiveFrame* NativePresentation::blend_frame() {
     auto& impl = *impl_;
-    if (!impl.blending) return nullptr;
+    if (!impl.blending || (impl.pace_present && impl.pace_idle.load(std::memory_order_relaxed))) return nullptr;
     if (!impl.blend_recording) {
         // Sized as the last frame was: a race frame then grows nothing.
         impl.blend_recording = std::make_shared<interp::LiveFrame>();
@@ -3627,7 +4165,12 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // (the pacing probe and SFR_INTERP_REPLAY read it there).
     impl_->probe_racing = impl_->probe_racing_next;
     if (sfr::pacing::probe_enabled()) {
-        if (!impl_->pacing_probe) impl_->pacing_probe = std::make_unique<sfr::pacing::PacingProbe>();
+        if (!impl_->pacing_probe) {
+            impl_->pacing_probe = std::make_unique<sfr::pacing::PacingProbe>();
+            // Its present model is set again every frame (present_frame).
+            if (impl_->pace_present)
+                impl_->pacing_probe->presenting(impl_->graphics->backend() == GraphicsBackend::d3d12);
+        }
         impl_->probe_query_display();
         ++impl_->probe_frame;
     }
@@ -3639,8 +4182,10 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // The window was resized (or went full screen): the swap chain follows
     // once nothing in flight still uses its textures.
     if (impl_->swap_chain->needsResize() || std::exchange(impl_->resize_swap_chain, false)) {
+        impl_->pace_stop();
         impl_->flush();
         impl_->wait_presentation_queue();
+        const auto pace_lock = impl_->pace_settle();
         impl_->blit_targets.clear();
         const std::pair old_size{impl_->swap_chain->getWidth(), impl_->swap_chain->getHeight()};
         if (!impl_->swap_chain->resize()) {

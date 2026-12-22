@@ -130,8 +130,10 @@ size_t patch(const LiveFrame& a, const LiveFrame& b, std::span<const int> pairs,
 
 bool blend_enabled() {
     static const bool enabled = [] {
+        // SFR_INTERP_PRESENT (the launcher's Smooth motion) shows them.
         const char* setting = std::getenv("SFR_INTERP_BLEND");
-        return setting && *setting == '1';
+        const char* present = std::getenv("SFR_INTERP_PRESENT");
+        return (setting && *setting == '1') || (present && *present == '1');
     }();
     return enabled;
 }
