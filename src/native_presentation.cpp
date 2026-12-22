@@ -1273,6 +1273,10 @@ struct NativePresentation::Impl {
     // at 61 Hz or less, frames are presented as they always were.
     bool pace_present = false;
     bool pace_frame = false;  // the frame present_frame is on goes through the pacer
+    // Nothing could be shown (61 Hz or less, no rate known yet, Vulkan with
+    // VSync on): the renderer notes no draws and no frame is kept, so Smooth
+    // motion costs nothing there. Set by the present thread every frame.
+    std::atomic<bool> pace_idle{true};
     sfr::pacing::PacePlan pace_plan;
     static constexpr uint32_t max_pace_images = 16;
     // The guest's thread drops the queue (pace_stop) before it touches the
@@ -3911,8 +3915,9 @@ bool NativePresentation::Impl::present_frame(bool queued) {
         // a refresh ahead (pace_show), Vulkan without VSync at the image's
         // refresh.
         pacing_probe->presenting(d3d12);
-        if (queued && probe_racing && !pacing_probe->real_only() && swap_chain &&
-            (d3d12 || !swap_chain->isVsyncEnabled()))
+        const bool idle = !swap_chain || pacing_probe->real_only() || (!d3d12 && swap_chain->isVsyncEnabled());
+        pace_idle.store(idle, std::memory_order_relaxed);
+        if (queued && probe_racing && !idle)
             pace_frame = true;
         else
             pace_stop();
@@ -3941,7 +3946,8 @@ bool NativePresentation::Impl::present_frame(bool queued) {
             blend_current.reset();
             blend_kept.reset();
         }
-        keep = queued && probe_racing && !frame_broken && list_begun;
+        keep = queued && probe_racing && !frame_broken && list_begun &&
+               !(pace_present && pace_idle.load(std::memory_order_relaxed));
         frame_broken = false;
         if (queued && probe_racing) ++keep_log.frames;
     }
@@ -4131,7 +4137,7 @@ bool NativePresentation::keeps_frames() { return Impl::keep_count() != 0; }
 
 interp::LiveFrame* NativePresentation::blend_frame() {
     auto& impl = *impl_;
-    if (!impl.blending) return nullptr;
+    if (!impl.blending || (impl.pace_present && impl.pace_idle.load(std::memory_order_relaxed))) return nullptr;
     if (!impl.blend_recording) {
         // Sized as the last frame was: a race frame then grows nothing.
         impl.blend_recording = std::make_shared<interp::LiveFrame>();
