@@ -58,10 +58,11 @@ public:
     // frame that many times. Logging only.
     uint32_t planned_blends() const;
 
-    // Showing the images (SFR_INTERP_PRESENT). queued: a Present waits for
-    // the refresh after the call (sync interval 1), so it is made a refresh
-    // before its target; otherwise the call itself is the image. From here
-    // on arrive() only feeds the clock and the report: the caller plans.
+    // Showing the images (SFR_INTERP_PRESENT). queued: an image is shown at
+    // the refresh after its Present call (D3D12 here), so the call is made
+    // a refresh before its target; otherwise the call itself is the image
+    // (Vulkan, immediate). From here on arrive() only feeds the clock and
+    // the report: the caller plans.
     void presenting(bool queued);
     bool is_presenting() const;
     // At 61 Hz or less (or no rate known yet) every image is a real one: the
