@@ -22,6 +22,10 @@ public:
     void arrive(double now, uint64_t frame, bool racing, std::ostream& log);
     // The display's refresh rate as the system reports it (0: unknown).
     void display(double hz, std::ostream& log);
+    // How many blended images the plan of the last arrival holds (0 outside
+    // the race proper, and at 61 Hz or less). SFR_INTERP_KEEP runs the kept
+    // frame that many times.
+    uint32_t planned_blends() const;
 
 private:
     struct State;

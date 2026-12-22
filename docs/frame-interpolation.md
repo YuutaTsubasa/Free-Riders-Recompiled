@@ -163,13 +163,99 @@ scene, drawn correctly; they differ from a normal run by a few hundredths of
 a second of race time, since each frame now waits for the GPU twice before
 it is shown.
 
+## Step 6: keeping a frame to run it again later (2026-12-22)
+
+His core runs the previous real frame's list again *after* the next real
+frame has arrived: the images between frames N and N+1 need N+1's
+constants, so they are drawn by running N's list once N+1 is recorded, and
+N's list is let go only once N+1 is shown (`recorded`, `guards` and
+`time_images` in `device.cpp`). Step 5 ran a list at once, before its own
+present; this step keeps it until the next one.
+
+`SFR_INTERP_KEEP=<n>` (1-8; present thread, D3D12 and Vulkan): a whole race
+frame's list is kept after it has been shown, and when the next real frame
+reaches the present thread its list runs again n times, before that frame is
+submitted. With `SFR_INTERP_PACING=1` it runs as many times as the pacer
+plans blended images for that step instead (none at 61 Hz or less;
+`SFR_INTERP_PACING_HZ` plans for a faster display). Nothing is blended or
+presented in between yet: the next frame draws over whatever the runs drew.
+What it takes:
+
+- **The draws in a list of their own.** A kept frame's present (the copy to
+  the window, the overlays) is recorded into one of two present lists and
+  submitted together with the frame's list, so the kept list holds the
+  frame's draws only.
+- **Three upload rings, and slots one frame longer.** Frame N runs again
+  while N+1 is shown and the guest already fills frame N+2's ring, so N's
+  ring comes round for N+3, and the texture slots released while N (or the
+  frames after it) was recorded are given out again only once N+1 has
+  completed, which was submitted after N's last run (`src/frame_keep.h`,
+  `FrameLifetime`; `tests/frame_keep_test.cpp`). The renderer keeps three
+  rings whenever the switch is on.
+- **Three frame lists.** The kept list is the one in flight; the one before
+  it, run just before that was submitted, rests a frame before it is
+  recorded into again. A list is never run while a run of it is still on
+  the GPU: each run waits for the one before (its own fence, waited exactly
+  once).
+- **States on both sides.** Around each run a small list moves the kept
+  textures from where the present left them back to where the kept list
+  found them, and a second from where the list leaves them to where the
+  lists recorded since expect them (his `fixups(before)` and
+  `fixups(after)`), without touching the states Plume tracks.
+- **Dropping it.** A flush lets the renderer give out every ring and slot
+  again, so it drops the kept frame, and a frame part of which a flush
+  submitted is not kept; a present on the guest's thread (an overlay page
+  shown) drops it too.
+
+Every 5 s of racing it logs
+
+`INTERP_KEEP frames= kept= runs= lag_ms= wait_ms= gpu_ms= before= after= unused=`
+
+(race frames presented, frames kept, runs, from a kept frame's submission
+to its first run, the wait for the run before, a run's GPU time from
+timestamps, state changes before and after a run, kept frames that never
+ran).
+
+First measurement (2026-12-22, Windows, RTX 4090, 60 Hz display, Dolphin
+Resort, 3600 race frames a run, warm shader caches):
+
+| | Frame ms, mean (p99) | Race speed | Kept | Runs a frame | lag_ms | gpu_ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| D3D12, off | 16.729 (16.686) | 0.996 | | | | |
+| D3D12, `SFR_INTERP_KEEP=1` | 16.732 (16.747) | 0.996 | 99.9% | 1 | 16.5-16.9 | 2.0-2.9 |
+| D3D12, `=1` with the pacer at 144 Hz | 16.730 (16.720) | 0.996 | 99.9% | 2.2-2.4 | 12.6-13.9 | 1.8-2.8 |
+| Vulkan, off | 16.669 (16.733) | 1.000 | | | | |
+| Vulkan, `SFR_INTERP_KEEP=1` | 16.671 (16.705) | 1.000 | 99.9% | 1 | 16.6 | 1.7-2.6 |
+
+- Each race frame's list ran again about one frame (16.5 ms) after it was
+  submitted and shown, while the guest recorded the frame after the next;
+  the run cost what the frame itself costs on the GPU (step 5: 1.5-3.1 ms).
+  The race kept full speed. The few frames not kept had part of their list
+  submitted by a flush.
+- With the pacer (`SFR_INTERP_PACING=1 SFR_INTERP_PACING_HZ=144`) the
+  kept frame ran 2.2-2.4 times a step, as many images as it plans; each run
+  after the first waits for the one before (`wait_ms` 1.1-1.7 ms), which is
+  why its frames are submitted later and `lag_ms` is shorter.
+- No texture needed a state change around a run on either backend
+  (`before=0.0 after=0.0`): the present leaves the framebuffer where the
+  frame's list found it, and the frame's other textures end where they
+  began, as in step 5.
+- The Vulkan validation layer (Vulkan SDK 1.4.363, core checks, errors,
+  warnings and information written to a file) reported nothing over a
+  whole race with `SFR_INTERP_KEEP=1` (3000 runs). The D3D12 debug layer is
+  not installed on that machine (`NATIVE_D3D12_DEBUG layer=0`), so D3D12
+  ran unchecked.
+- Screenshots show the same scene, drawn correctly, with and without the
+  switch, at the same race time; by the end of the first lap the rivals'
+  places differ between the runs (two runs without the switch were not
+  compared with each other).
+
 ## Next steps
 
-1. Keeping a race frame's list, ring and slots until the next real frame
-   has been shown, and running it again at the pacer's times (three upload
-   rings instead of two).
-2. Writing the blended constants into the kept ring before each run
-   (`frame_blend.*`), with his fallback to the real frame.
-3. Presenting at the pacer's display times on a display over 61 Hz; then
+1. Writing the blended constants into the kept ring before each run
+   (`frame_blend.*`), with his fallback to the real frame; the runs then
+   draw into images of their own (his `held` copy of the real frame) rather
+   than under the next frame.
+2. Presenting at the pacer's display times on a display over 61 Hz; then
    measuring on the Thor, Mac and Windows, and a launcher setting (on by
    default in his core).

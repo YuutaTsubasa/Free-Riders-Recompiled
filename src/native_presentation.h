@@ -137,8 +137,14 @@ public:
     // SFR_INTERP_PACING=1 (pacing_probe.h): whether the frame about to be
     // presented is the race proper. Called before present.
     void note_race_frame(bool racing);
-    // Whether anything reads the race flag (the pacing probe, SFR_INTERP_REPLAY).
+    // Whether anything reads the race flag (the pacing probe,
+    // SFR_INTERP_REPLAY, SFR_INTERP_KEEP).
     static bool wants_race_frames();
+    // SFR_INTERP_KEEP (docs/frame-interpolation.md, step 6): race frames'
+    // lists are kept to be run again after they are shown, so the renderer
+    // keeps three upload rings and holds released texture slots one frame
+    // longer.
+    static bool keeps_frames();
     // While set, a frame that does not fill the window is shown in its bottom
     // right corner instead of centered: the plain race loading screen (Issue
     // #365) is black but for Now Loading, which then sits in the window's
