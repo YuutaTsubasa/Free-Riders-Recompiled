@@ -21,6 +21,7 @@ struct RenderViewport;
 }
 
 namespace sfr {
+namespace interp { struct LiveFrame; }
 class NativeGraphics;
 class NativeRasterState;
 struct AvatarFrameTransform;
@@ -145,6 +146,10 @@ public:
     // keeps three upload rings and holds released texture slots one frame
     // longer.
     static bool keeps_frames();
+    // SFR_INTERP_BLEND (step 7): the frame being drawn, whose draws the
+    // renderer notes for the kept frame's blended runs (frame_blend_live.h);
+    // null when blending is off. The caller's thread draws into it.
+    interp::LiveFrame* blend_frame();
     // While set, a frame that does not fill the window is shown in its bottom
     // right corner instead of centered: the plain race loading screen (Issue
     // #365) is black but for Now Loading, which then sits in the window's

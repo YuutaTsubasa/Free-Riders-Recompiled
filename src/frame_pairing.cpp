@@ -118,9 +118,9 @@ M4 to_m4(const std::array<float, 16>& values) {
     for (int i = 0; i < 16; ++i) m[i / 4][i % 4] = values[size_t(i)];
     return m;
 }
-// The frame's projection: the most common MVP * MV^-1 of its draws (his
-// frame_projection).
-std::pair<M4, size_t> frame_projection(const std::vector<DrawMatrices>& draws) {
+}
+
+std::pair<M4, size_t> frame_projection(std::span<const DrawMatrices> draws) {
     std::vector<M4> projections;
     for (const auto& d : draws) {
         if (!d.model_view || !d.projection) continue;
@@ -131,9 +131,7 @@ std::pair<M4, size_t> frame_projection(const std::vector<DrawMatrices>& draws) {
     }
     return most_common(projections, 1e-4);
 }
-// The camera's step: the most common MV_b * MV_a^-1 of the paired draws
-// (his camera_delta).
-CameraStep camera_step(const std::vector<DrawMatrices>& a, const std::vector<DrawMatrices>& b, const std::vector<int>& pairs) {
+CameraStep camera_step(std::span<const DrawMatrices> a, std::span<const DrawMatrices> b, std::span<const int> pairs) {
     std::vector<M4> steps;
     for (size_t i = 0; i < a.size() && i < pairs.size(); ++i) {
         if (pairs[i] < 0 || !a[i].model_view || !b[size_t(pairs[i])].model_view) continue;
@@ -148,7 +146,6 @@ CameraStep camera_step(const std::vector<DrawMatrices>& a, const std::vector<Dra
     camera.votes = votes;
     camera.valid = votes > 0 && camera.step.valid;
     return camera;
-}
 }
 
 struct FramePairing::Step { Summary summary; };

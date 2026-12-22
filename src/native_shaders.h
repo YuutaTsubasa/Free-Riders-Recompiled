@@ -21,6 +21,8 @@ struct NativeShader {
     uint16_t interp_rules = 0;
     // Where its model-view and projection constants are (frame_pairing.h).
     interp::MatrixRegisters interp_matrices;
+    // Its named constants (SFR_INTERP_BLEND, frame_blend_live.h).
+    std::shared_ptr<const std::vector<interp::Constant>> interp_constants;
     ~NativeShader();
 };
 class NativeShaders {

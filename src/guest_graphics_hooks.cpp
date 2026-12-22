@@ -1385,10 +1385,13 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         throw sfr::RuntimeStop("native-draw",vs_object,"draw shaders are not native-backed");
     const auto& vs=shaders.get(shaders.handle_of(vs_object));
     const auto& ps=shaders.get(shaders.handle_of(ps_object));
+    // What pairs this draw with the same one of the next frame (frame_pairing.h).
+    static thread_local sfr::interp::DrawKey interp_key;
+    interp_key={source,uint32_t(ctx.lr),vs_object,ps_object,primitive,
+                indexed_draw_site.set?indexed_draw_site.count:count,
+                indexed_draw_site.set?indexed_draw_site.indices:0};
     if(sfr::interp::pairing_enabled())
-        frame_pairing().draw({source,uint32_t(ctx.lr),vs_object,ps_object,primitive,
-                              indexed_draw_site.set?indexed_draw_site.count:count,
-                              indexed_draw_site.set?indexed_draw_site.indices:0},vs.interp_rules,
+        frame_pairing().draw(interp_key,vs.interp_rules,
                              sfr::interp::draw_matrices(vs.interp_matrices,[&] {
                                  // VS float4 c0..c255 at +1920, big-endian (as below).
                                  memory.check(uint64_t(device)+1920,4096);
@@ -1422,6 +1425,10 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
     draw.vertex_constant_runs=vs.constant_runs?&*vs.constant_runs:nullptr;
     draw.pixel_constant_runs=ps.constant_runs?&*ps.constant_runs:nullptr;
     draw.pixel_link_constants=per_pipeline?0u:(alpha_test?2u:0u)&ps.entry->specialization_mask;
+    draw.interp_key=&interp_key;
+    draw.interp_vertex=&vs.interp_constants;
+    draw.interp_pixel=&ps.interp_constants;
+    draw.interp_matrices=&vs.interp_matrices;
 
     // Skinning palette: a vertex shader that fetches bone matrices reads them
     // from the buffer SetStreamSource bound to stream 1 (vertex fetch constant

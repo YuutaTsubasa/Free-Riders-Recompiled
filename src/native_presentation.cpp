@@ -22,6 +22,9 @@
 #include <chrono>
 #include "title_stats.h"
 #include "frame_keep.h"
+#include "frame_blend_live.h"
+#include <filesystem>
+#include <fstream>
 #ifdef _WIN32
 #include "plume_d3d11.h"
 #include "plume_d3d12.h"
@@ -723,6 +726,10 @@ struct NativePresentation::Impl {
         run_after.reset();
         run_fence.reset();
         run_timer.reset();
+        held.reset();
+        blend_images.clear();
+        dump_list.reset();
+        dump_fence.reset();
         blit_targets.clear();
         overlay_renderer.reset();
         blit_pipeline.reset();
@@ -1179,6 +1186,66 @@ struct NativePresentation::Impl {
     void wait_runs();
     void run_kept();
     void log_keep();
+    // SFR_INTERP_BLEND (step 7, frame_blend_live.h): the kept frame's runs
+    // are blended toward the frame after it. The guest's thread notes the
+    // frame it draws (blend_recording) and hands it over at its present
+    // (blend_handoff); the present thread pairs it with the frame before
+    // (blend_last) and, when that one is kept (blend_kept), patches the kept
+    // frame's constants before each run. His held copy: the real image the
+    // runs draw over is saved before them and put back after them, and each
+    // run's image is copied into one of its own (blend_images).
+    bool blending = false;
+    std::shared_ptr<sfr::interp::LiveFrame> blend_recording, blend_handoff, blend_current, blend_last, blend_kept;
+    std::atomic<size_t> blend_reserve_draws{0}, blend_reserve_values{0};
+    uint64_t blend_presents = 0;
+    std::vector<int> blend_pairs;
+    sfr::interp::Reason blend_reason = sfr::interp::Reason::not_racing;
+    static constexpr uint32_t max_blend_images = 8;
+    std::unique_ptr<plume::RenderTexture> held;
+    std::vector<std::unique_ptr<plume::RenderTexture>> blend_images;
+    uint32_t blend_width = 0, blend_height = 0;
+    struct BlendLog {
+        uint64_t frames = 0, measured = 0, considered = 0, blended = 0, runs = 0, draws = 0, written = 0;
+        std::array<uint64_t, size_t(sfr::interp::Reason::count)> reasons{};
+        double pair_rate = 0, pair_ms = 0, patch_ms = 0;
+    } blend_log;
+    // SFR_INTERP_BLEND_DUMP=<folder>: every SFR_INTERP_BLEND_DUMP_EVERY'th
+    // blended frame (300), after SFR_INTERP_BLEND_DUMP_SKIP (0), at most
+    // SFR_INTERP_BLEND_DUMP_COUNT times (10): the real frame before, each
+    // blended image and the real frame after, as BMPs, to look at.
+    struct BlendDump {
+        bool due = false;
+        uint64_t blended = 0, written = 0, present = 0;
+        std::vector<double> t;
+    } blend_dump;
+    std::unique_ptr<plume::RenderCommandList> dump_list;
+    std::unique_ptr<plume::RenderCommandFence> dump_fence;
+    static const std::string& blend_dump_folder() {
+        static const std::string folder = [] {
+            const char* text = std::getenv("SFR_INTERP_BLEND_DUMP");
+            return std::string(text ? text : "");
+        }();
+        return folder;
+    }
+    // Every, skip and count.
+    static const std::array<uint64_t, 3>& blend_dump_every() {
+        static const std::array<uint64_t, 3> values = [] {
+            const auto read = [](const char* name, uint64_t fallback) {
+                const char* text = std::getenv(name);
+                const long long value = text && *text ? std::strtoll(text, nullptr, 10) : -1;
+                return value >= 0 ? uint64_t(value) : fallback;
+            };
+            const uint64_t every = read("SFR_INTERP_BLEND_DUMP_EVERY", 300);
+            return std::array<uint64_t, 3>{every ? every : 1, read("SFR_INTERP_BLEND_DUMP_SKIP", 0),
+                                           read("SFR_INTERP_BLEND_DUMP_COUNT", 10)};
+        }();
+        return values;
+    }
+    void blend_arrive();
+    bool ensure_blend_images(uint32_t count);
+    void color_copy(plume::RenderCommandList& list, plume::RenderTexture* image, uint32_t at, bool from_color);
+    std::vector<std::vector<uint8_t>> read_textures(const std::vector<plume::RenderTexture*>& textures);
+    void dump_blend();
     uint64_t probe_frame = 0;
     std::atomic<double> probe_hz{0};
     std::chrono::steady_clock::time_point probe_hz_at{};
@@ -2095,6 +2162,10 @@ NativePresentation::NativePresentation(NativeGraphics& graphics, uint32_t width,
             unavailable("kept frame command lists");
         std::cerr << "INTERP_KEEP on runs=" << Impl::keep_count()
                   << (sfr::pacing::probe_enabled() ? " (as planned by the pacer)" : "") << '\n';
+        impl.blending = sfr::interp::blend_enabled();
+        if (impl.blending) std::cerr << "INTERP_BLEND on\n";
+    } else if (sfr::interp::blend_enabled()) {
+        std::cerr << "INTERP_BLEND off: it runs kept frames (SFR_INTERP_KEEP, the present thread, D3D12 or Vulkan)\n";
     }
     if (!implementation->command_list) unavailable("command list");
     if (!implementation->fence) unavailable("command fence");
@@ -3031,12 +3102,101 @@ void NativePresentation::Impl::wait_runs() {
     ++keep_log.timed;
 }
 
+// SFR_INTERP_BLEND: the frame the guest's thread handed over arrives. It is
+// paired with the frame before (its summary is decide's input), and whether
+// the kept frame, which is that one, runs blended toward it is decided.
+void NativePresentation::Impl::blend_arrive() {
+    blend_dump.due = false;  // a frame refused its image before its dump
+    blend_current = std::move(blend_handoff);
+    blend_pairs.clear();
+    blend_reason = sfr::interp::Reason::not_racing;
+    auto* frame = blend_current.get();
+    if (!frame) return;
+    blend_reserve_draws.store(frame->size(), std::memory_order_relaxed);
+    blend_reserve_values.store(frame->values.size(), std::memory_order_relaxed);
+    if (!frame->racing) return;
+    using clock = std::chrono::steady_clock;
+    const auto start = clock::now();
+    const auto* before = blend_last && blend_last->racing ? blend_last.get() : nullptr;
+    blend_pairs = sfr::interp::summarize(before, *frame);
+    blend_reason = sfr::interp::live_reason(before, *frame);
+    auto& log = blend_log;
+    log.pair_ms += std::chrono::duration<double, std::milli>(clock::now() - start).count();
+    ++log.frames;
+    log.draws += frame->size();
+    if (frame->summary.has_previous) {
+        ++log.measured;
+        log.pair_rate += frame->summary.pair_rate;
+    }
+}
+
+// The held copy and one image a run, at the size of the frame's image.
+bool NativePresentation::Impl::ensure_blend_images(uint32_t count) {
+    if (!color) return false;
+    if (held && (blend_width != render_width || blend_height != render_height)) {
+        wait_runs();
+        held.reset();
+        blend_images.clear();
+    }
+    const auto make = [&] {
+        return graphics->device().createTexture(
+            plume::RenderTextureDesc::ColorTarget(render_width, render_height, plume::RenderFormat::B8G8R8A8_UNORM));
+    };
+    if (!held) {
+        held = make();
+        if (!held) return false;
+        blend_width = render_width;
+        blend_height = render_height;
+    }
+    while (blend_images.size() < count) {
+        blend_images.push_back(make());
+        if (!blend_images.back()) {
+            blend_images.pop_back();
+            return false;
+        }
+    }
+    return true;
+}
+
+// Copies the frame's image into image (from_color) or back, inside a run's
+// lists, where the image is in state `at` (as the kept textures note it)
+// before and after: the states Plume tracks for it stay those of the lists
+// recorded since. The run's own images go the way Plume tracks.
+void NativePresentation::Impl::color_copy(plume::RenderCommandList& list, plume::RenderTexture* image, uint32_t at,
+                                          bool from_color) {
+    const bool vulkan = graphics->backend() == GraphicsBackend::vulkan;
+    const auto layout = from_color ? plume::RenderTextureLayout::COPY_SOURCE : plume::RenderTextureLayout::COPY_DEST;
+    uint32_t copy = uint32_t(layout);
+#ifdef _WIN32
+    if (!vulkan) copy = from_color ? uint32_t(D3D12_RESOURCE_STATE_COPY_SOURCE) : uint32_t(D3D12_RESOURCE_STATE_COPY_DEST);
+#endif
+    if (at != copy) change_states(list, {{color.get(), at, copy}});
+    list.barriers(plume::RenderBarrierStage::COPY,
+                  plume::RenderTextureBarrier(image, from_color ? plume::RenderTextureLayout::COPY_DEST
+                                                                : plume::RenderTextureLayout::COPY_SOURCE));
+    // Vulkan's copy names the layouts Plume tracks: the image's is the copy's
+    // for the moment.
+    auto* texture = vulkan ? static_cast<plume::VulkanTexture*>(color.get()) : nullptr;
+    const auto tracked = texture ? texture->textureLayout : plume::RenderTextureLayout::UNKNOWN;
+    if (texture) texture->textureLayout = layout;
+    if (from_color) list.copyTexture(image, color.get());
+    else list.copyTexture(color.get(), image);
+    if (texture) texture->textureLayout = tracked;
+    if (at != copy) change_states(list, {{color.get(), copy, at}});
+}
+
 // The real frame after the kept one has reached the present thread (it is
 // about to be submitted): the kept frame's last chance to run. Each run is
 // three lists, one submission: the kept textures back to the states the kept
 // list found them in, the list itself, and the textures on to the states the
 // lists recorded since expect (the present's, then the new frame's). A list
 // is not run while a run of it is still on the GPU.
+// SFR_INTERP_BLEND: before each run the kept frame's constants are blended
+// toward the new frame's, t = 1/(runs+1), 2/(runs+1)...; a pair of frames his
+// policy turns down (a camera cut, too few draws paired, the race not
+// running) runs nothing, as the real frames are then shown alone. The image
+// the runs draw over is held and put back after the last run, and each run's
+// image is copied into one of its own.
 void NativePresentation::Impl::run_kept() {
     if (!kept.valid) return;
     kept.valid = false;
@@ -3044,11 +3204,41 @@ void NativePresentation::Impl::run_kept() {
         ++keep_log.unused;
         return;
     }
-    const uint32_t runs =
+    uint32_t runs =
         sfr::interp::kept_runs(keep_count(), pacing_probe ? int(pacing_probe->planned_blends()) : -1);
     if (!runs) {
         ++keep_log.unused;
         return;
+    }
+    const sfr::interp::LiveFrame* a = nullptr;
+    const sfr::interp::LiveFrame* b = blend_current.get();
+    sfr::interp::FrameContext context;
+    uint32_t color_last = 0, color_now = 0;
+    if (blending) {
+        // The kept frame is the one before (the lists turn every frame).
+        const auto reason = blend_kept && b && blend_kept == blend_last ? blend_reason : sfr::interp::Reason::no_previous;
+        ++blend_log.considered;
+        ++blend_log.reasons[std::min<size_t>(size_t(reason), blend_log.reasons.size() - 1)];
+        if (reason != sfr::interp::Reason::blend) return;
+        runs = (std::min)(runs, max_blend_images);
+        if (!ensure_blend_images(runs)) return;
+        a = blend_kept.get();
+        context = sfr::interp::context(*a, *b);
+        color_last = color_now = tracked_state(color.get());
+        for (const auto& texture : kept.textures)
+            if (texture.resource == color.get()) {
+                color_last = texture.last;
+                color_now = texture.now;
+            }
+        ++blend_log.blended;
+        const auto& every = blend_dump_every();
+        ++blend_dump.blended;
+        blend_dump.due = !blend_dump_folder().empty() && blend_dump.written < every[2] &&
+                         blend_dump.blended > every[1] && blend_dump.blended % every[0] == 0;
+        if (blend_dump.due) {
+            blend_dump.present = b->number;
+            blend_dump.t.clear();
+        }
     }
     using clock = std::chrono::steady_clock;
     const auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
@@ -3063,15 +3253,28 @@ void NativePresentation::Impl::run_kept() {
         const auto start = clock::now();
         log.wait_ms += ms(start - wait_start);
         if (run == 0) log.lag_ms += ms(start - kept.submitted);
+        if (a) {
+            // The GPU is done with the kept frame's constants: its own
+            // submission finished before the guest's thread handed this
+            // frame over (wait_in_flight), and the run before just now.
+            const double t = sfr::interp::blend_t(run, runs);
+            blend_log.written += sfr::interp::patch(*a, *b, blend_pairs, context, t);
+            blend_log.patch_ms += ms(clock::now() - start);
+            ++blend_log.runs;
+            if (blend_dump.due) blend_dump.t.push_back(t);
+        }
         run_before->begin();
         if (run_timer) {
             run_before->resetQueryPool(run_timer.get(), 0, 2);
             run_before->writeTimestamp(run_timer.get(), 0);
         }
+        if (a && run == 0) color_copy(*run_before, held.get(), color_now, true);
         change_states(*run_before, before);
         run_before->end();
         run_after->begin();
+        if (a) color_copy(*run_after, blend_images[run].get(), color_last, true);
         change_states(*run_after, after);
+        if (a && run + 1 == runs) color_copy(*run_after, held.get(), color_now, false);
         if (run_timer) run_after->writeTimestamp(run_timer.get(), 1);
         run_after->end();
         const plume::RenderCommandList* lists[] = {run_before.get(), kept.list, run_after.get()};
@@ -3082,6 +3285,120 @@ void NativePresentation::Impl::run_kept() {
     log.runs += runs;
     log.before += before.size() * runs;
     log.after += after.size() * runs;
+}
+
+// Readbacks of same-sized BGRA images (the frame's and the blend images), in
+// one list of their own, waited for: rows top first, 4 bytes a pixel.
+std::vector<std::vector<uint8_t>> NativePresentation::Impl::read_textures(
+    const std::vector<plume::RenderTexture*>& textures) {
+    constexpr uint32_t bytes_per_pixel = 4;
+    const uint32_t width = render_width, height = render_height;
+    std::vector<std::vector<uint8_t>> images;
+    if (!dump_list) {
+        dump_list = graphics->queue().createCommandList();
+        dump_fence = graphics->device().createCommandFence();
+        if (!dump_list || !dump_fence) unavailable("blend dump command list");
+    }
+    std::vector<std::unique_ptr<plume::RenderBuffer>> buffers;
+    uint64_t offset = 0, pitch = uint64_t(width) * bytes_per_pixel, size = pitch * height;
+#ifdef _WIN32
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    if (graphics->backend() == GraphicsBackend::d3d12) {
+        const auto desc = static_cast<plume::D3D12Texture*>(color.get())->d3d->GetDesc();
+        UINT rows = 0;
+        UINT64 row_bytes = 0, total = 0;
+        static_cast<plume::D3D12Device*>(&graphics->device())->d3d->GetCopyableFootprints(
+            &desc, 0, 1, 0, &footprint, &rows, &row_bytes, &total);
+        offset = footprint.Offset;
+        pitch = footprint.Footprint.RowPitch;
+        size = total;
+    }
+#endif
+    dump_list->begin();
+    for (auto* texture : textures) {
+        buffers.push_back(graphics->device().createBuffer(plume::RenderBufferDesc::ReadbackBuffer(size)));
+        if (!buffers.back()) unavailable("blend dump readback buffer");
+        dump_list->barriers(plume::RenderBarrierStage::COPY,
+                            plume::RenderTextureBarrier(texture, plume::RenderTextureLayout::COPY_SOURCE));
+        if (graphics->backend() == GraphicsBackend::vulkan) {
+            VkBufferImageCopy region{};
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent = {width, height, 1};
+            vkCmdCopyImageToBuffer(static_cast<plume::VulkanCommandList*>(dump_list.get())->vk,
+                                   static_cast<plume::VulkanTexture*>(texture)->vk, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   static_cast<plume::VulkanBuffer*>(buffers.back().get())->vk, 1, &region);
+        }
+#ifdef _WIN32
+        else {
+            D3D12_TEXTURE_COPY_LOCATION destination{};
+            destination.pResource = static_cast<plume::D3D12Buffer*>(buffers.back().get())->d3d;
+            destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            destination.PlacedFootprint = footprint;
+            D3D12_TEXTURE_COPY_LOCATION source{};
+            source.pResource = static_cast<plume::D3D12Texture*>(texture)->d3d;
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            static_cast<plume::D3D12CommandList*>(dump_list.get())->d3d->CopyTextureRegion(
+                &destination, 0, 0, 0, &source, nullptr);
+        }
+#endif
+    }
+    // The frame's image goes back to where the present left it.
+    dump_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                        plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE));
+    dump_list->end();
+    graphics->queue().executeCommandLists(dump_list.get(), dump_fence.get());
+    graphics->queue().waitForCommandFence(dump_fence.get());
+    for (auto& buffer : buffers) {
+        const auto* mapped = static_cast<const uint8_t*>(buffer->map());
+        if (!mapped) unavailable("mapped blend dump buffer");
+        std::vector<uint8_t> image(size_t(width) * height * bytes_per_pixel);
+        for (uint32_t y = 0; y < height; ++y)
+            std::memcpy(image.data() + size_t(y) * width * bytes_per_pixel, mapped + offset + size_t(y) * pitch,
+                        size_t(width) * bytes_per_pixel);
+        buffer->unmap();
+        images.push_back(std::move(image));
+    }
+    return images;
+}
+
+// The frame after a blended one has been submitted: the real frame the runs
+// started from (held), the runs' images and the real frame they lead to, as
+// <present>-a-real.bmp, <present>-b<run>-t<t>.bmp and <present>-c-real.bmp.
+void NativePresentation::Impl::dump_blend() {
+    blend_dump.due = false;
+    if (!held || blend_dump.t.empty() || blend_dump.t.size() > blend_images.size()) return;
+    wait_runs();
+    std::vector<plume::RenderTexture*> textures{held.get()};
+    for (size_t run = 0; run < blend_dump.t.size(); ++run) textures.push_back(blend_images[run].get());
+    textures.push_back(color.get());
+    const auto images = read_textures(textures);
+    const std::filesystem::path folder(blend_dump_folder());
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    const auto write = [&](const std::string& name, const std::vector<uint8_t>& pixels) {
+        std::ofstream out(folder / name, std::ios::binary);
+        const uint32_t size = uint32_t(pixels.size());
+        const auto u16 = [&](uint16_t v) { out.put(char(v)); out.put(char(v >> 8)); };
+        const auto u32 = [&](uint32_t v) { u16(uint16_t(v)); u16(uint16_t(v >> 16)); };
+        out.put('B'); out.put('M'); u32(54 + size); u32(0); u32(54);
+        u32(40); u32(render_width); u32(uint32_t(-int32_t(render_height))); u16(1); u16(32);
+        u32(0); u32(size); u32(2835); u32(2835); u32(0); u32(0);
+        out.write(reinterpret_cast<const char*>(pixels.data()), std::streamsize(size));
+    };
+    char name[64];
+    const auto number = static_cast<unsigned long long>(blend_dump.present);
+    std::snprintf(name, sizeof name, "%06llu-a-real.bmp", number);
+    write(name, images.front());
+    for (size_t run = 0; run < blend_dump.t.size(); ++run) {
+        std::snprintf(name, sizeof name, "%06llu-b%zu-t%.3f.bmp", number, run + 1, blend_dump.t[run]);
+        write(name, images[run + 1]);
+    }
+    std::snprintf(name, sizeof name, "%06llu-c-real.bmp", number);
+    write(name, images.back());
+    ++blend_dump.written;
+    std::fprintf(stderr, "INTERP_BLEND_DUMP present=%llu images=%zu folder=%s\n", number, images.size(),
+                 folder.string().c_str());
 }
 
 // Every 5 s of racing: INTERP_KEEP frames= kept= runs= lag_ms= wait_ms=
@@ -3104,6 +3421,26 @@ void NativePresentation::Impl::log_keep() {
                  static_cast<unsigned long long>(log.unused));
     log = {};
     log.since = now;
+    if (!blending) return;
+    // INTERP_BLEND frames= measured= pair_rate= draws= pair_ms= considered=
+    // blended= <reasons> runs= written= patch_ms=: race frames handed over,
+    // those with a race frame before them and how many of its draws paired,
+    // draws a frame, the pairing's time, kept frames that could run and
+    // those that ran blended, why the others did not, and per run the draws
+    // written and the time to write them.
+    auto& blend = blend_log;
+    std::fprintf(stderr, "INTERP_BLEND frames=%llu measured=%llu pair_rate=%.4f draws=%.0f pair_ms=%.3f considered=%llu blended=%llu",
+                 static_cast<unsigned long long>(blend.frames), static_cast<unsigned long long>(blend.measured),
+                 per(blend.pair_rate, blend.measured), per(double(blend.draws), blend.frames),
+                 per(blend.pair_ms, blend.frames), static_cast<unsigned long long>(blend.considered),
+                 static_cast<unsigned long long>(blend.blended));
+    for (size_t r = 1; r < blend.reasons.size(); ++r)
+        if (blend.reasons[r])
+            std::fprintf(stderr, " %s=%llu", sfr::interp::reason_name(sfr::interp::Reason(r)),
+                         static_cast<unsigned long long>(blend.reasons[r]));
+    std::fprintf(stderr, " runs=%llu written=%.1f patch_ms=%.3f\n", static_cast<unsigned long long>(blend.runs),
+                 per(double(blend.written), blend.runs), per(blend.patch_ms, blend.runs));
+    blend = {};
 }
 
 bool NativePresentation::Impl::present_frame(bool queued) {
@@ -3113,8 +3450,18 @@ bool NativePresentation::Impl::present_frame(bool queued) {
     // submitted; this one is kept if it is a whole race frame.
     bool keep = false;
     if (third_list) {
-        if (queued) run_kept();
-        else kept.valid = false;  // a present on the guest's thread: the lists do not turn as kept frames need
+        if (queued) {
+            if (blending) blend_arrive();
+            run_kept();
+        } else {
+            kept.valid = false;  // a present on the guest's thread: the lists do not turn as kept frames need
+        }
+        // SFR_INTERP_BLEND: this frame is the one the next pairs with.
+        if (blending) {
+            blend_last = queued ? std::move(blend_current) : nullptr;
+            blend_current.reset();
+            blend_kept.reset();
+        }
         keep = queued && probe_racing && !frame_broken && list_begun;
         frame_broken = false;
         if (queued && probe_racing) ++keep_log.frames;
@@ -3204,6 +3551,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
         swap_lists();
         kept.valid = true;
         kept.list = spare_list.get();
+        if (blending) blend_kept = blend_last;
         kept.submitted = std::chrono::steady_clock::now();
         ++keep_log.kept;
     } else {
@@ -3222,6 +3570,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
             }
         }
     }
+    if (blend_dump.due) dump_blend();
     if (third_list && probe_racing) log_keep();
     if (!swap_chain->present(texture_index, rendered_signal ? &rendered_signal : nullptr, rendered_signal ? 1 : 0)) {
 #ifdef __ANDROID__
@@ -3247,6 +3596,22 @@ bool NativePresentation::wants_race_frames() {
     return sfr::pacing::probe_enabled() || Impl::replay_count() != 0 || Impl::keep_count() != 0;
 }
 bool NativePresentation::keeps_frames() { return Impl::keep_count() != 0; }
+
+interp::LiveFrame* NativePresentation::blend_frame() {
+    auto& impl = *impl_;
+    if (!impl.blending) return nullptr;
+    if (!impl.blend_recording) {
+        // Sized as the last frame was: a race frame then grows nothing.
+        impl.blend_recording = std::make_shared<interp::LiveFrame>();
+        auto& frame = *impl.blend_recording;
+        const size_t draws = impl.blend_reserve_draws.load(std::memory_order_relaxed);
+        frame.keys.reserve(draws);
+        frame.matrices.reserve(draws);
+        frame.draws.reserve(draws);
+        frame.values.reserve(impl.blend_reserve_values.load(std::memory_order_relaxed));
+    }
+    return impl.blend_recording.get();
+}
 
 void NativePresentation::present(uint32_t area_width, uint32_t area_height, float display_aspect) {
     impl_->refuse_during_gpu_wait();
@@ -3481,12 +3846,23 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         // is done with it, its list is the next one recorded.
         impl_->wait_in_flight();
         for (auto& callback : impl_->before_submit) callback();
+        // SFR_INTERP_BLEND: the frame's draws go with it to the present
+        // thread, which is done with the last frame's (wait_for_present).
+        if (impl_->blending) {
+            ++impl_->blend_presents;
+            if (auto* frame = impl_->blend_recording.get()) {
+                frame->racing = impl_->probe_racing;
+                frame->number = impl_->blend_presents;
+            }
+            impl_->blend_handoff = std::move(impl_->blend_recording);
+        }
         impl_->enqueue_list_work([](Impl& impl) { impl.present_frame(true); });
         impl_->present_entry.store(impl_->queue_tail.load(std::memory_order_relaxed), std::memory_order_release);
         impl_->open = false;
         for (auto& callback : impl_->after_flush) callback(false);
-    } else if (!impl_->present_frame(false)) {
-        return;
+    } else {
+        impl_->blend_recording.reset();  // shown on this thread: no run follows it
+        if (!impl_->present_frame(false)) return;
     }
     if (!impl_->shown) impl_->show_window();
     // A window of another size settled: the frame's targets follow it.

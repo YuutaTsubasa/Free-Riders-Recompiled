@@ -9,6 +9,7 @@
 #include "spirv_vertex_inputs.h"
 #include "bounded_descriptor_cache.h"
 #include "frame_keep.h"
+#include "frame_blend_live.h"
 #include <thread>
 #include <exception>
 #ifdef _WIN32
@@ -2656,6 +2657,21 @@ void NativeRenderer::draw(const NativeDraw& draw) {
     } else {
         std::memcpy(mapped + vs_rel, draw.vertex_constants.data(), 4096);
         std::memcpy(mapped + ps_rel, draw.pixel_constants.data(), 4096);
+    }
+    // SFR_INTERP_BLEND: the frame's draws as a kept list runs them again
+    // (frame_blend_live.h), each with where its constants are in the ring.
+    // Shared constant slots (SFR_CONSTANT_UPLOAD_REUSE) are not written.
+    if (auto* live = impl_->presentation.blend_frame()) {
+        static const sfr::interp::DrawKey no_key{};
+        static const sfr::interp::MatrixRegisters no_matrices{};
+        const bool writable = constant_sources && !impl_->constant_uploads;
+        sfr::interp::add_draw(*live, draw.interp_key ? *draw.interp_key : no_key,
+                              writable && draw.interp_vertex ? *draw.interp_vertex : nullptr,
+                              writable && draw.interp_pixel ? *draw.interp_pixel : nullptr,
+                              draw.interp_matrices ? *draw.interp_matrices : no_matrices,
+                              writable ? draw.vertex_constants_source : std::span<const uint8_t>(),
+                              writable ? draw.pixel_constants_source : std::span<const uint8_t>(),
+                              mapped + vs_rel, mapped + ps_rel);
     }
     // The bounded layout's pair of sets for this draw (null otherwise).
     VkDescriptorSet bounded_textures = VK_NULL_HANDLE, bounded_samplers = VK_NULL_HANDLE;
