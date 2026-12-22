@@ -259,8 +259,8 @@ void run() {
     }
     environment("SFR_PIPELINE_PREWARM", "1");
     // Several lanes (pipeline_preparation_lanes.h): fifteen write-mask
-    // variants and an unknown recipe, prepared by four threads. Every variant
-    // is ready for its first draw and the unknown one is skipped.
+    // variants (and the unknown recipe, which loading drops), prepared by
+    // four threads. Every variant is ready for its first draw.
     {
         std::vector<sfr::PipelineRecipe> variants{unknown};
         for (uint32_t mask = 1; mask <= 0xF; ++mask) {
