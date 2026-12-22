@@ -4620,7 +4620,11 @@ void NativePresentation::Impl::update_window_title() {
         std::string(selected_graphics_backend() == GraphicsBackend::vulkan ? "Vulkan" : "D3D12") + ' ' +
         std::to_string(render_scale::parse_percent(std::getenv("SFR_RENDER_SCALE"))) + '%';
     int width = 0, height = 0;
+#if SDL_VERSION_ATLEAST(2, 26, 0)
     SDL_GetWindowSizeInPixels(window, &width, &height);
+#else
+    SDL_GetWindowSize(window, &width, &height);  // an older system SDL: its size in points
+#endif
     const std::string title =
         "Sonic Free Riders" +
         title_stats_text(stats.frames / seconds, stats.worst_frame_ms, body,
