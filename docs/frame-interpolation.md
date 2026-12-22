@@ -394,6 +394,9 @@ image is presented at the refresh his pacer planned for it (his
   the guest's thread) is presented as before, and whatever was waiting is
   dropped. Before the swap chain is resized the queue is dropped and
   nothing is shown until it is done.
+- **Nothing for nothing.** Where no image can be shown (61 Hz or less, a
+  rate not known yet, a Vulkan swap chain in FIFO), the renderer notes no
+  draws and no frame is kept, so the switch costs nothing there.
 
 Every 5 s of racing it logs
 
@@ -443,27 +446,31 @@ totals over the run's 5 s logs, ten windows a run):
 | | Frame ms, mean (p99) | Race speed | Images a frame (blended + real) | Late calls | Call interval p50 (p90) | Real frame held p50 |
 | --- | --- | --- | --- | --- | --- | --- |
 | D3D12, off | 16.728 (16.679) | 0.996 | | | | |
-| D3D12, Smooth motion | 16.730 (16.710) | 0.996 | 2.35 (1.95-2.34 + 0.06-0.22) | 2.2% | 6.94 (7.04-7.75) ms | 16.2-19.8 ms |
+| D3D12, Smooth motion | 16.733 (16.712) | 0.996 | 2.35 (2.00-2.31 + 0.07-0.20) | 1.8% | 6.94 (7.07-7.46) ms | 15.7-18.5 ms |
 | Vulkan, off | 16.668 (16.725) | 1.000 | | | | |
-| Vulkan, Smooth motion, validation | 16.699 (16.697) | 0.998 | 2.34 (1.89-2.31 + 0.08-0.23) | 1.3% | 6.95 (7.03-7.89) ms | 20.3-23.0 ms |
-| D3D12, Smooth motion, 60 Hz display | 16.731 (16.817) | 0.996 | real only, no runs | | | |
-| Vulkan, Smooth motion, Vertical sync on | 16.670 (22.514) | 1.000 | real only, no runs | | | |
+| Vulkan, Smooth motion | 16.668 (16.713) | 1.000 | 2.35 (2.08-2.34 + 0.05-0.15) | 1.1% | 6.94 (7.02-7.43) ms | 20.5-28.9 ms |
+| Vulkan, Smooth motion, validation layer | 16.701 (16.762) | 0.998 | 2.33 (2.05-2.31 + 0.08-0.16) | 1.2% | 6.95 (7.07-7.55) ms | 21.3-29.6 ms |
+| D3D12, Smooth motion, 60 Hz display | 16.729 (16.673) | 0.996 | real only, nothing kept or run | | | |
+| Vulkan, Smooth motion, Vertical sync on (\*) | 16.670 (22.514) | 1.000 | real only, no runs | | | |
+
+(\*) A build before the last change, which still kept the frames there
+(now nothing is kept or noted where nothing can be shown).
 
 - At 144 Hz a logic frame is 2.4 refreshes, and nearly all of them now
   show an image: 2.35 a frame on both backends, none dropped from the
-  queue, 63-98 blended slots a race skipped because their refresh had
+  queue, 53-71 blended slots a race skipped because their refresh had
   passed (about 1%). The Present calls are 6.94 ms apart (one refresh) at
-  the median and 7.0-7.9 ms at p90; a call more than 1 ms after its issue
-  time is 1.3-2.2% of them.
+  the median and 7.0-7.6 ms at p90; a call more than 1 ms after its issue
+  time is 1.1-1.8% of them.
 - The real frames are not late for the race: frame time, race speed and
   skipped frames (6-11 a race) are those of the runs without it. A real
-  frame is shown 16-23 ms after it reached the present thread (one logic
-  step plus the pacer's margin, 4.7-10.6 ms), which is the "about a frame
+  frame is shown 16-30 ms after it reached the present thread (one logic
+  step plus the pacer's margin, 3.1-11.1 ms), which is the "about a frame
   later" the launcher's hint mentions.
-- The pacer's costs: a run 0.6-3.8 ms of GPU time (p90 a window), a real
-  frame 0.8-3.4 ms.
-- At 60 Hz nothing changes: the pacer is `real_only`, nothing is run and
-  frames are presented as before (the same frame times as off).
+- The pacer's costs: a run 0.6-3.5 ms of GPU time (p90 a window), a real
+  frame 0.8-3.8 ms.
+- At 60 Hz nothing changes: the pacer is `real_only`, no frame is kept or
+  run, and frames are presented as before (the same frame times as off).
 - Vulkan with Vertical sync on shows real frames only; its frame times are
   the 144 Hz refresh steps of a VSync-on window, and were not compared
   with a VSync-on run without Smooth motion.
@@ -471,6 +478,24 @@ totals over the run's 5 s logs, ten windows a run):
   the whole Smooth motion race. D3D12 ran without its debug layer.
 - The window was moved by a script onto the 144 Hz display, so it ran
   windowed and composed; full screen (independent flip) was not measured.
+
+The Thor (AYN Thor, Android, Vulkan, 120 Hz; the release checks' case a:
+Dolphin Resort with kicks, 9600 race frames, the 0.10.82 harness; the
+branch's APK was installed over 0.10.82, and 0.10.82 put back after with
+its settings unchanged):
+
+- The pacer saw 120 Hz and was not `real_only`, but no frame was paced:
+  the swap chain stays FIFO there with Vertical sync off (the driver
+  appears to offer no immediate mode, and Plume keeps FIFO then), so
+  Smooth motion shows real frames only on the Thor.
+- A first build still noted every draw and kept every frame there for
+  nothing (`drawn_ms` mean 10.35 against 9.70 without it). Now nothing is
+  noted or kept when nothing can be shown, and the race matched the run
+  without Smooth motion: `drawn_ms` mean 9.72 (9.70), 1.78 CPU cores
+  (1.79), race speed 0.999 both; 39 and 20 frames skipped (0.10.82's own
+  case a runs skip 28-37).
+- Whether blended images would fit its GPU (about 10 ms a frame) is
+  untested.
 
 ## What remains
 
@@ -481,7 +506,10 @@ The port's steps are done; Smooth motion is off by default. Left open:
    **VRR** displays were not measured, and his VRR and composition-clock
    switching were not ported: the pacer plans for the fixed refresh rate
    it is told.
-3. **Vulkan with Vertical sync on** shows real frames only (above).
+3. **Vulkan with Vertical sync on** shows real frames only (above), and
+   so does every Vulkan swap chain without an immediate mode, the Thor's
+   among them: pacing FIFO would need presenting at the image's refresh
+   without filling the queue, or a mailbox mode.
 4. **The Mac** used for checks has a 60 Hz display only, where nothing
    changes; ProMotion displays are untested, and macOS has no composition
    clock fed to the pacer.
