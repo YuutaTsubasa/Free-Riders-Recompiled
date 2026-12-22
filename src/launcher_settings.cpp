@@ -125,6 +125,7 @@ LauncherSettings parse_launcher_settings(const std::string& text) {
         else if (key == "fullscreen") read_flag(value, settings.fullscreen);
         else if (key == "vsync") read_flag(value, settings.vsync);
         else if (key == "sharp_scaling") read_flag(value, settings.sharp_scaling);
+        else if (key == "smooth_motion") read_flag(value, settings.smooth_motion);
         else if (key == "audio") read_flag(value, settings.audio);
         else if (key == "volume") read_number(value, 0, 100, settings.volume);
         else if (key == "skip_movies") read_flag(value, settings.skip_movies);
@@ -248,6 +249,7 @@ std::string format_launcher_settings(const LauncherSettings& s) {
         << "fullscreen=" << s.fullscreen << '\n'
         << "vsync=" << s.vsync << '\n'
         << "sharp_scaling=" << s.sharp_scaling << '\n'
+        << "smooth_motion=" << s.smooth_motion << '\n'
         << "audio=" << s.audio << '\n'
         << "volume=" << s.volume << '\n'
         << "skip_movies=" << s.skip_movies << '\n'
@@ -480,6 +482,12 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
 #endif
         {"SFR_VSYNC", s.vsync ? "1" : "0"},
         {"SFR_PRESENT_FILTER", s.sharp_scaling ? "nearest" : "linear"},
+        // Smooth motion (docs/frame-interpolation.md). The experiments' own
+        // switches are cleared, so an inherited one cannot turn it on.
+        {"SFR_INTERP_PRESENT", s.smooth_motion ? "1" : "0"},
+        {"SFR_INTERP_KEEP", ""},
+        {"SFR_INTERP_BLEND", ""},
+        {"SFR_INTERP_PACING", ""},
 #ifdef _WIN32
         {"SFR_GRAPHICS", s.d3d11 ? "d3d11" : s.vulkan ? "vulkan" : "d3d12"},
 #else

@@ -52,6 +52,10 @@ struct LauncherSettings {
     // SFR_PRESENT_FILTER: scale the rendered picture to the window with the
     // nearest pixel instead of smoothing it (Issue #301).
     bool sharp_scaling = false;
+    // SFR_INTERP_PRESENT: in a race on a display faster than 61 Hz, images
+    // blended between two game frames are shown in between them
+    // (docs/frame-interpolation.md). Off by default for now.
+    bool smooth_motion = false;
     bool audio = true;
     uint32_t volume = 100;           // percent
     bool skip_movies = false;
