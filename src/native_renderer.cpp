@@ -3,6 +3,7 @@
 #include "native_constant_upload.h"
 #include "native_upload_batch.h"
 #include "pipeline_manifest.h"
+#include "pipeline_preparation_lanes.h"
 #include "runtime_shader_cache.h"
 #include "shader_set_use.h"
 #include "spirv_bounded_descriptors.h"
@@ -40,6 +41,8 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -255,13 +258,16 @@ std::unique_ptr<plume::RenderPipeline> create_draw_pipeline(plume::RenderDevice&
 // 512.676) failed to link 17 of the game's 455 without them ("Failed to link
 // shaders.", VK_ERROR_UNKNOWN), each with one of 11 large vertex shaders, and
 // the game stopped at the first such draw.
-// One line in game.log names each pipeline made so.
+// One line in game.log names each pipeline made so. fallback_lock: held
+// while the fallback makes its shaders, for callers on several threads.
 std::unique_ptr<plume::RenderPipeline> create_draw_pipeline(NativeGraphics& graphics,
         const plume::RenderPipelineLayout* layout, const NativeDraw& draw, const plume::RenderShader* depth_flip,
-        const std::string& what) {
+        const std::string& what, std::mutex* fallback_lock = nullptr) {
     auto pipeline = create_draw_pipeline(graphics.device(), layout, draw, graphics.backend(), graphics.depth_format(),
                                          depth_flip, graphics.clips_depth());
     if (pipeline || !graphics.removes_dispatch_loops()) return pipeline;
+    std::unique_lock<std::mutex> lock;
+    if (fallback_lock) lock = std::unique_lock(*fallback_lock);
     const auto* vertex = graphics.with_dispatch_loop(draw.vertex_shader);
     const auto* pixel = graphics.with_dispatch_loop(draw.pixel_shader);
     if (!vertex && !pixel) return pipeline;
@@ -1064,16 +1070,21 @@ void NativeRenderer::prepare_pipelines() {
     // the preparation screen's own blit resources.
     if (!impl_->presentation.preparation_progress(0, total))
         throw RuntimeStop("window-closed", 0, "pipeline preparation cancelled");
-    // Which recipe the worker is on and since when, so that a driver that
+    // Which recipe each lane is on and since when, so that a driver that
     // takes long over one names it in game.log (Issue #224: an Xclipse 530
     // stayed at 0 of 455 with nothing logged). The screen's loop polls these.
     // SFR_PIPELINE_PREWARM_TRACE=1 logs every recipe's time;
     // SFR_PIPELINE_PREWARM_TIMEOUT=<s> ends the process when one recipe takes
     // longer (for the self test, so that its next scenario still runs).
-    std::atomic<size_t> current{0};
-    std::atomic<int64_t> current_since{0};  // steady-clock ns, 0 between recipes
-    std::atomic<uint64_t> current_vs{0}, current_ps{0};
-    std::atomic<int> current_step{0};       // 1 shaders, 2 pipeline
+    struct LaneWatch {
+        std::atomic<size_t> recipe{0};
+        std::atomic<int64_t> since{0};  // steady-clock ns, 0 between recipes
+        std::atomic<uint64_t> vs{0}, ps{0};
+        std::atomic<int> step{0};       // 1 shaders, 2 pipeline
+    };
+    const unsigned lanes = pipeline_preparation_lanes(backend, std::thread::hardware_concurrency(),
+                                                      std::getenv("SFR_PIPELINE_PREWARM_LANES"));
+    const auto watch = std::make_unique<LaneWatch[]>(lanes);
     const auto clock_ns = [] {
         return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -1082,19 +1093,55 @@ void NativeRenderer::prepare_pipelines() {
     const bool trace = trace_setting && *trace_setting == '1';
     const char* timeout_setting = std::getenv("SFR_PIPELINE_PREWARM_TIMEOUT");
     const double timeout_seconds = timeout_setting ? std::atof(timeout_setting) : 0.0;
-    double slowest_ms = 0;
+    double slowest_ms = 0, shaders_ms = 0;
     size_t slowest_index = 0;
+    std::mutex timing_mutex;
+    const auto begin_recipe = [&](unsigned lane, size_t index, const PipelineRecipe& recipe, int step) {
+        auto& watched = watch[lane];
+        watched.vs.store(recipe.vertex.hash, std::memory_order_relaxed);
+        watched.ps.store(recipe.pixel.hash, std::memory_order_relaxed);
+        watched.step.store(step, std::memory_order_relaxed);
+        watched.recipe.store(index, std::memory_order_relaxed);
+        const int64_t now = clock_ns();
+        watched.since.store(now, std::memory_order_release);
+        return now;
+    };
+    const auto end_recipe = [&](unsigned lane, size_t index, const PipelineRecipe& recipe, int64_t recipe_started) {
+        watch[lane].since.store(0, std::memory_order_release);
+        const double ms = double(clock_ns() - recipe_started) / 1e6;
+        {
+            std::lock_guard lock(timing_mutex);
+            if (ms > slowest_ms) {
+                slowest_ms = ms;
+                slowest_index = index;
+            }
+        }
+        if (trace)
+            prewarm_log("PIPELINE_PREWARM recipe=" + std::to_string(index) + " vs=" + hex64(recipe.vertex.hash) +
+                        " ps=" + hex64(recipe.pixel.hash) + " lane=" + std::to_string(lane) +
+                        " ms=" + std::to_string(ms));
+        completed.fetch_add(1, std::memory_order_release);
+    };
     std::jthread worker([&] {
         try {
+            // First the shaders of every recipe, on this thread alone (their
+            // map, the D3D12 specialization linker and the Vulkan rewrites
+            // are not made for several threads); they take a small part of
+            // the time.
+            struct Job {
+                const std::vector<uint8_t>* key;
+                const PipelineRecipe* recipe;
+                size_t index;
+                NativeDraw state;
+                const plume::RenderShader* depth_flip;
+            };
+            std::vector<Job> jobs;
+            jobs.reserve(total);
+            const auto shaders_started = std::chrono::steady_clock::now();
             size_t index = 0;
             for (const auto& [key, recipe] : impl_->recipes) {
                 if (cancel.load(std::memory_order_relaxed)) break;
-                current_vs.store(recipe.vertex.hash, std::memory_order_relaxed);
-                current_ps.store(recipe.pixel.hash, std::memory_order_relaxed);
-                current_step.store(1, std::memory_order_relaxed);
-                current.store(index, std::memory_order_relaxed);
-                const int64_t recipe_started = clock_ns();
-                current_since.store(recipe_started, std::memory_order_release);
+                const int64_t recipe_started = begin_recipe(0, index, recipe, 1);
                 // Only known packaged stages: never launch a translator from
                 // untrusted manifest contents. Pack corruption remains fatal.
                 const auto* vs = packed_pipeline_shader(ShaderStage::vertex, recipe.vertex.hash, recipe.vertex.size);
@@ -1102,6 +1149,7 @@ void NativeRenderer::prepare_pipelines() {
                 if (!vs || !ps || (recipe.state.pixel_spec_constants & ~ps->specialization_mask) ||
                     (recipe.pixel_link_constants & ~ps->specialization_mask)) {
                     ++skipped;
+                    end_recipe(0, index, recipe, recipe_started);
                 } else {
                     const auto shader = [&](const ShaderCacheEntry& entry) -> const plume::RenderShader* {
                         auto& result = impl_->prepared_shaders[&entry];
@@ -1133,38 +1181,45 @@ void NativeRenderer::prepare_pipelines() {
                     const plume::RenderShader* depth_flip = nullptr;
                     if (flip && !(depth_flip = impl_->presentation.depth_flip_shader(state.topology)))
                         throw std::runtime_error("no depth flip geometry shader for the topology");
-                    current_step.store(2, std::memory_order_relaxed);
-                    auto pipeline = create_draw_pipeline(impl_->graphics, impl_->layout.get(), state, depth_flip,
-                                                         "recipe=" + std::to_string(index) + " vs=" +
-                                                             hex64(recipe.vertex.hash) + " ps=" +
-                                                             hex64(recipe.pixel.hash));
-                    if (pipeline) {
-                        prepared.emplace(key, std::move(pipeline));
-                        ++compiled;
-                    } else {
-                        ++skipped;
-                        std::cerr << "PIPELINE_PREWARM failed=1 recipe=" << completed.load() << '\n';
-                    }
+                    watch[0].since.store(0, std::memory_order_release);
+                    jobs.push_back(Job{&key, &recipe, index, std::move(state), depth_flip});
                 }
-                current_since.store(0, std::memory_order_release);
-                const double ms = double(clock_ns() - recipe_started) / 1e6;
-                if (ms > slowest_ms) {
-                    slowest_ms = ms;
-                    slowest_index = index;
-                }
-                if (trace)
-                    prewarm_log("PIPELINE_PREWARM recipe=" + std::to_string(index) + " vs=" + hex64(recipe.vertex.hash) +
-                                " ps=" + hex64(recipe.pixel.hash) + " ms=" + std::to_string(ms));
                 ++index;
-                completed.fetch_add(1, std::memory_order_release);
+            }
+            shaders_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                   shaders_started).count();
+            // Then the pipelines, the driver's compiler and nearly all of the
+            // time, on every lane (pipeline_preparation_lanes.h).
+            std::vector<std::unique_ptr<plume::RenderPipeline>> made(jobs.size());
+            std::mutex fallback_lock;
+            run_in_lanes(lanes, jobs.size(), cancel, [&](unsigned lane, size_t at) {
+                const auto& job = jobs[at];
+                const int64_t recipe_started = begin_recipe(lane, job.index, *job.recipe, 2);
+                made[at] = create_draw_pipeline(impl_->graphics, impl_->layout.get(), job.state, job.depth_flip,
+                                                "recipe=" + std::to_string(job.index) + " vs=" +
+                                                    hex64(job.recipe->vertex.hash) + " ps=" +
+                                                    hex64(job.recipe->pixel.hash),
+                                                &fallback_lock);
+                end_recipe(lane, job.index, *job.recipe, recipe_started);
+            });
+            // In the recipes' order, whatever the lanes' order.
+            for (size_t at = 0; at < jobs.size(); ++at) {
+                if (made[at]) {
+                    prepared.emplace(*jobs[at].key, std::move(made[at]));
+                    ++compiled;
+                } else if (!cancel.load(std::memory_order_relaxed)) {
+                    ++skipped;
+                    std::cerr << "PIPELINE_PREWARM failed=1 recipe=" << jobs[at].index << '\n';
+                }
             }
         } catch (...) { failure = std::current_exception(); }
-        current_since.store(0, std::memory_order_release);
+        for (unsigned lane = 0; lane < lanes; ++lane) watch[lane].since.store(0, std::memory_order_release);
         done.store(true, std::memory_order_release);
     });
     try {
         // A recipe that has taken 5 s is logged, and again at 10, 20, 40 s...;
-        // the count every 10 s.
+        // the count every 10 s. With several lanes, the one on its recipe
+        // longest.
         size_t reported_index = SIZE_MAX;
         double next_report = 5.0;
         auto next_progress = started + std::chrono::seconds(10);
@@ -1181,9 +1236,18 @@ void NativeRenderer::prepare_pipelines() {
                             std::to_string(int(std::chrono::duration<double>(now - started).count())) +
                             " resident_mb=" + std::to_string(resident_mib()));
             }
-            const int64_t since = current_since.load(std::memory_order_acquire);
+            int64_t since = 0;
+            unsigned oldest = 0;
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                const int64_t lane_since = watch[lane].since.load(std::memory_order_acquire);
+                if (lane_since && (!since || lane_since < since)) {
+                    since = lane_since;
+                    oldest = lane;
+                }
+            }
             if (!since) continue;
-            const size_t index = current.load(std::memory_order_relaxed);
+            const auto& watched = watch[oldest];
+            const size_t index = watched.recipe.load(std::memory_order_relaxed);
             if (index != reported_index) {
                 reported_index = index;
                 next_report = 5.0;
@@ -1194,9 +1258,9 @@ void NativeRenderer::prepare_pipelines() {
             while (next_report <= seconds) next_report *= 2;
             prewarm_log(std::string("PIPELINE_PREWARM slow recipe=") + std::to_string(index) + " of=" +
                         std::to_string(total) + " step=" +
-                        (current_step.load(std::memory_order_relaxed) == 2 ? "pipeline" : "shaders") +
-                        " vs=" + hex64(current_vs.load(std::memory_order_relaxed)) +
-                        " ps=" + hex64(current_ps.load(std::memory_order_relaxed)) +
+                        (watched.step.load(std::memory_order_relaxed) == 2 ? "pipeline" : "shaders") +
+                        " vs=" + hex64(watched.vs.load(std::memory_order_relaxed)) +
+                        " ps=" + hex64(watched.ps.load(std::memory_order_relaxed)) +
                         " seconds=" + std::to_string(int(seconds)) + " resident_mb=" + std::to_string(resident_mib()));
             if (timed_out) {
                 prewarm_log("PIPELINE_PREWARM timeout=" + std::to_string(int(timeout_seconds)) + " recipe=" +
@@ -1223,7 +1287,8 @@ void NativeRenderer::prepare_pipelines() {
                 std::to_string(compiled) + " skipped=" + std::to_string(skipped) + " depth_flip=" +
                 std::to_string(flip) + " milliseconds=" + std::to_string(ms) + " slowest_ms=" +
                 std::to_string(slowest_ms) + " slowest_recipe=" + std::to_string(slowest_index) +
-                " resident_mb=" + std::to_string(resident_mib()));
+                " resident_mb=" + std::to_string(resident_mib()) + " lanes=" + std::to_string(lanes) +
+                " shaders_ms=" + std::to_string(shaders_ms));
 }
 
 std::vector<NativeDraw> NativeRenderer::prepared_draws() {
