@@ -28,6 +28,10 @@ long:
 With the driver cache from an earlier start, preparation took 0.34 s
 (Direct3D 12) and 0.18 s (Vulkan).
 
+On an AYN Thor (Android, Vulkan, 8 threads, so 4 by default) with a new
+pipeline cache, the first start took 5.2 s instead of 8.0 s, and the game
+used about 35 MB more memory at the end of preparation.
+
 `shaders.pack` contains translated shader code. A manifest is a separate list
 of observed shader combinations, vertex layouts, and raster/blend/depth/stencil
 settings. It contains no game textures, meshes, user settings, or driver binary
