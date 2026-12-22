@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -113,4 +114,10 @@ Reason decide_live(const Summary& a, const Summary& b, bool racing_a, bool racin
 // The value most of these matrices share, quantized to q, and how many do
 // (his frame projection and camera step: the largest cluster wins).
 std::pair<M4, size_t> most_common(const std::vector<M4>& matrices, double q);
+// The frame's projection: the most common MVP * MV^-1 of its draws (his
+// frame_projection), and how many draws share it.
+std::pair<M4, size_t> frame_projection(std::span<const DrawMatrices> draws);
+// The camera's step from a to b: the most common MV_b * MV_a^-1 of the
+// paired draws (his camera_delta).
+CameraStep camera_step(std::span<const DrawMatrices> a, std::span<const DrawMatrices> b, std::span<const int> pairs);
 }

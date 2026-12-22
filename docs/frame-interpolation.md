@@ -250,12 +250,117 @@ Resort, 3600 race frames a run, warm shader caches):
   places differ between the runs (two runs without the switch were not
   compared with each other).
 
+## Step 7: blending the kept frame's constants (2026-12-22)
+
+His core draws an image between frames N and N+1 by writing N's shader
+constants, blended toward N+1's, straight into the constant buffers N's
+recorded list reads, and running that list again (`patch_constants` in
+`interp.cpp`, called from `end_frame_interp`/`time_images` in `device.cpp`).
+This step does that with the frame step 6 keeps.
+
+`SFR_INTERP_BLEND=1` (with `SFR_INTERP_KEEP`):
+
+- **Each draw noted as it is drawn** (`src/frame_blend_live.*`). The
+  renderer notes every draw of a frame: the pairing key of step 1, its
+  shaders' named constants, the values of those that have a blend rule
+  (copied from the device's big-endian registers), its model-view and
+  projection matrices, and where in the upload ring the draw's vertex and
+  pixel constants are. The frame goes to the present thread with its
+  present.
+- **Paired and decided on the present thread.** When frame N+1 arrives
+  there, its draws are paired with N's, its summary (pair rate, camera
+  step, projection) is made, and step 2's policy decides as his
+  `decide_live` does with the fallback on: the race proper on both frames,
+  at least 95% of the draws paired, no camera cut or sudden turn or zoom.
+  A pair it turns down runs nothing: the two real frames are shown alone.
+- **Blended into the kept ring.** Before each of the runs of N, every
+  paired draw's constants with a rule are blended (`blend_draw`, step 2)
+  at t = 1/(runs+1), 2/(runs+1)... and written over N's in its ring; the
+  others keep N's. Each run starts again from the two frames' noted
+  values. N's own submission has finished before N+1 is handed over, and
+  each run waits for the one before, so the GPU is not reading what is
+  written.
+- **Images of their own.** The run draws into the frame's image like N
+  did, so, as his `held` copy does, the image is copied aside before the
+  first run and back after the last, and each run's image is copied into
+  one of its own (eight at most). Nothing is presented from them yet.
+- **Checking.** `SFR_INTERP_BLEND_DUMP=<folder>` writes, every
+  `SFR_INTERP_BLEND_DUMP_EVERY`'th blended frame (300) after
+  `SFR_INTERP_BLEND_DUMP_SKIP` (0), at most `SFR_INTERP_BLEND_DUMP_COUNT`
+  times (10), the real frame before (`<present>-a-real.bmp`), each blended
+  image (`<present>-b<run>-t<t>.bmp`) and the real frame after
+  (`<present>-c-real.bmp`). It waits for the GPU, so it is for checking
+  only.
+
+Where it departs from his core:
+
+- **The runs come before N+1, not after it.** His core runs N+1's list
+  first, copies its image to `held`, draws the blended images, and copies
+  `held` back. Ours already has N+1's constants on the CPU before N+1 is
+  submitted (the guest's thread recorded it), so the runs go first, as in
+  step 6: the image held is N's, put back before N+1 draws, and N+1 is
+  never drawn over.
+- **Take-next is off**, as in his live patching: a draw whose data the game
+  writes anew every frame (UP draws, the ring effects) keeps frame N's
+  constants and vertices.
+- **One thread.** He patches with up to four worker threads and patches the
+  first image on his tracking worker; here it is the present thread, about
+  0.7 ms a run (below).
+- Pairing is his order pairing (step 1), not the position pairing his live
+  core defaults to (`CORE_LIVE_INTERP_PAIR=1`).
+
+Every 5 s of racing, after `INTERP_KEEP`, it logs
+
+`INTERP_BLEND frames= measured= pair_rate= draws= pair_ms= considered= blended= <reasons> runs= written= patch_ms=`
+
+(race frames handed over, those with a race frame before them and the
+share of its draws they paired, draws a frame, the time to pair and
+summarize, kept frames that could run and those that ran blended, why the
+others did not, and per run the draws written and the time to blend and
+write them).
+
+Measured (2026-12-22, same machine and race as step 6: Windows, RTX 4090,
+60 Hz display, Dolphin Resort, 3600 race frames a run, warm caches; the
+blend lines are totals over the run's 5 s logs):
+
+| | Frame ms, mean (p99) | Race speed | Ran blended | Runs a frame | patch_ms a run | lag_ms | gpu_ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| D3D12, off | 16.729 (16.684) | 0.996 | | | | | |
+| D3D12, `SFR_INTERP_KEEP=1 SFR_INTERP_BLEND=1` | 16.729 (16.677) | 0.996 | 98.9% | 1 | 0.58-1.01 | 15.5-15.9 | 2.1-3.0 |
+| D3D12, the same with the pacer at 144 Hz | 16.729 (16.677) | 0.996 | 98.5% | 2.1-2.3 | 0.65-0.89 | 11.0-12.6 | 1.8-2.7 |
+| D3D12, `SFR_INTERP_KEEP=3`, blended, dumps | 16.730 (16.721) | 0.996 | 98.6% | 2.9-3.0 | 0.58-1.02 | 8.3-11.0 | 1.7-2.8 |
+| Vulkan, off | 16.668 (16.712) | 1.000 | | | | | |
+| Vulkan, `SFR_INTERP_KEEP=1 SFR_INTERP_BLEND=1` | 16.671 (16.766) | 1.000 | 98.8% | 1 | 0.67-1.03 | 15.5-15.9 | 1.6-2.8 |
+| Vulkan, `KEEP=2`, blended, dumps, validation | 16.702 (16.763) | 0.998 | 98.9% | 1.9-2.0 | 0.69-1.12 | 11.5-13.5 | 1.0-1.8 |
+
+- The race kept full speed. A frame has 680-940 draws; 99.0-99.9% of them
+  pair with the frame before (5 s means), and almost all of those are
+  written (`written=` is within a few draws of `draws=`). Pairing and
+  summarizing a frame took 0.14-0.23 ms, blending and writing a run
+  0.6-1.1 ms, both on the present thread before the real frame is
+  submitted. The GPU time of a run (now with three image copies) is what
+  step 6 measured.
+- About 1.2% of the kept frames ran nothing: nearly all because fewer than
+  95% of their draws paired (29-40 a race), the rest for a sudden turn (1)
+  or zoom (2-4). No camera cut came up in this race's first lap.
+- The Vulkan validation layer (written to a file, as in step 6) reported
+  nothing over the whole race with two blended runs a frame, the copies
+  and the dumps. D3D12 still ran without its debug layer.
+- Looked at (`SFR_INTERP_BLEND_DUMP`, 6-7 dumps a run on both backends,
+  1, 2 and 3 runs a frame): the scenery, the camera and the riders sit
+  between the two real frames, in order (patches of the picture,
+  block-matched in whole pixels against the real frame before, had moved
+  a median 0.40-0.50 of the way to the frame after at t = 0.5 with one
+  run; 0.21-0.25, 0.45-0.50 and 0.72-0.89 at t = 0.25, 0.5, 0.75 with
+  three; 0.28-0.34 and 0.56-0.67 at 1/3 and 2/3 with two; the few outliers
+  are dumps where the picture moved only a few pixels). The
+  HUD and the other 2D (the timer, the place, the speed, the COM labels)
+  are frame N's, unblended: the blended image shows the earlier frame's
+  timer digits.
+
 ## Next steps
 
-1. Writing the blended constants into the kept ring before each run
-   (`frame_blend.*`), with his fallback to the real frame; the runs then
-   draw into images of their own (his `held` copy of the real frame) rather
-   than under the next frame.
-2. Presenting at the pacer's display times on a display over 61 Hz; then
-   measuring on the Thor, Mac and Windows, and a launcher setting (on by
-   default in his core).
+1. Presenting the blended images at the pacer's display times on a display
+   over 61 Hz (the images are made now, one of its own each, but not
+   shown); then measuring on the Thor, Mac and Windows, and a launcher
+   setting (on by default in his core).

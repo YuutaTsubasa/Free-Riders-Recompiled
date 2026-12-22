@@ -1,4 +1,5 @@
 #pragma once
+#include "frame_pairing.h"
 #include "native_blend_control.h"
 #include "native_render_state.h"
 #include "shader_cache.h"
@@ -94,6 +95,13 @@ struct NativeDraw {
     const ShaderCacheEntry* vertex_entry = nullptr;
     const ShaderCacheEntry* pixel_entry = nullptr;
     uint32_t pixel_link_constants = 0;
+    // SFR_INTERP_BLEND (frame_blend_live.h): what pairs the draw with the
+    // next frame's, and its shaders' named constants. The caller's, read
+    // during draw(); no key for a draw that is not the game's.
+    const interp::DrawKey* interp_key = nullptr;
+    const std::shared_ptr<const std::vector<interp::Constant>>* interp_vertex = nullptr;
+    const std::shared_ptr<const std::vector<interp::Constant>>* interp_pixel = nullptr;
+    const interp::MatrixRegisters* interp_matrices = nullptr;
     // Vulkan: the pixel shader's specialization constant (constant_id 0),
     // set in its pipeline; D3D12 links it into the shader instead.
     uint32_t pixel_spec_constants = 0;
