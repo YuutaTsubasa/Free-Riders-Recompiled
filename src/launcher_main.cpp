@@ -672,9 +672,9 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"Smooth motion", "流暢動態"},
     {"In races on a display faster than 60 Hz, shows extra in-between pictures made from two game frames, so motion "
      "looks smoother. The game still runs at 60 fps; the picture is about a frame later and the GPU works harder. "
-     "Does nothing on a 60 Hz display.",
+     "Does nothing on a 60 Hz display, or with Vulkan and Vertical sync on.",
      "在更新率高於 60 Hz 的螢幕上比賽時，用前後兩格遊戲畫面做出中間的畫面插進去，讓動作看起來更流暢。"
-     "遊戲本身仍是 60 fps；畫面會晚大約一格，GPU 負擔也會變重。60 Hz 的螢幕上沒有作用。"},
+     "遊戲本身仍是 60 fps；畫面會晚大約一格，GPU 負擔也會變重。60 Hz 的螢幕上，或用 Vulkan 並開著垂直同步時沒有作用。"},
 }};
 
 int language = 0;

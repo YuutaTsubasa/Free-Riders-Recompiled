@@ -358,9 +358,132 @@ blend lines are totals over the run's 5 s logs):
   are frame N's, unblended: the blended image shows the earlier frame's
   timer digits.
 
-## Next steps
+## Step 8: showing the images at the pacer's times (2026-12-22)
 
-1. Presenting the blended images at the pacer's display times on a display
-   over 61 Hz (the images are made now, one of its own each, but not
-   shown); then measuring on the Thor, Mac and Windows, and a launcher
-   setting (on by default in his core).
+The launcher's **Smooth motion** switch (Graphics, off by default) sets
+`SFR_INTERP_PRESENT=1`, which turns on steps 4, 6 and 7 with it and shows
+their images. On a display faster than 61 Hz, during the race proper, each
+image is presented at the refresh his pacer planned for it (his
+`time_images`, `pace_enqueue`, `flush_time` and `pace_show` in
+`device.cpp`):
+
+- **The plan decides the runs.** When race frame N+1 reaches the present
+  thread, the pacer plans the images before the next logic frame
+  (`plan()`): blended slots at t in (0, 1) and, when a refresh falls on it,
+  N+1 itself. Step 7's policy still decides whether N and N+1 can be
+  blended; when it cannot, only the real slot is planned. Each blended
+  slot is admitted again just before its run (`admit()`): one that would
+  miss its refresh or push the next logic frame back is skipped. The run
+  blends at the slot's t.
+- **A pool of images.** A run's image is copied into an image of a pool
+  (at most 16, made as needed), and N+1's image into another after its
+  draws; each waits in the pacer's queue with its slot, and is given back
+  once shown or dropped.
+- **Shown when due.** The present thread looks at the queue between the
+  work it records and while it waits for the GPU: an image whose Present
+  is due is drawn into the window's next image (the usual blit, in a list
+  of its own) and presented. Its idle wait ends a little before the next
+  Present is due.
+- **What it costs.** The pacer's margin follows what it is fed: the GPU
+  time of each real frame (timestamps around its lists), of each run, and
+  the time to blend its constants.
+- **The window's clock.** On Windows the composition clock (DWM's vblank
+  and period) is sampled once a second; D3D12's frame statistics are fed
+  too, when the swap chain has them.
+- **Anything else** (menus, loading, pauses, 61 Hz or slower, a present on
+  the guest's thread) is presented as before, and whatever was waiting is
+  dropped. Before the swap chain is resized the queue is dropped and
+  nothing is shown until it is done.
+
+Every 5 s of racing it logs
+
+`INTERP_PRESENT frames= hz= queued= real_only= blends_per_frame= reals_per_frame= dropped= skip_passed= skip_budget= real_dropped= late_calls= call_ms_p50= p90= max= present_ms_p90= max= hold_ms_p50= p90= interval_ms_p50= p90= margin_ms= blend_ms_p90= real_ms_p90= flips= flip_late_p50= p90= flips_late= gap1= gap2= gap3= reanchors=`
+
+(images shown per logic frame, those dropped from the queue or never run,
+Presents more than 1 ms after their issue time, the time between Present
+calls and how long a call took, how long a real frame waited from its
+arrival to its Present, the logic frames' spacing, the pacer's margin and
+costs, and D3D12's flip statistics).
+
+Where it departs from his core:
+
+- **The runs come before N+1** (as in steps 6 and 7), so the real image is
+  copied out after N+1 draws instead of being held while the blends draw.
+- **Images at the frame's size.** He blits each image into a swap-chain
+  sized image when it is made; here the pool holds the frame's image and
+  the blit to the window happens when it is shown, so a shown image costs
+  one blit and no more copies.
+- **Present calls.** He presents with sync interval 1 when the slot comes.
+  Here, in a window on a 144 Hz display, that held the GPU's queue up:
+  each Present waited for the one before to flip, the real frames waited
+  behind them, and the race dropped frames (377 skipped of 3600, frame
+  time p99 60 ms). D3D12 now presents a refresh ahead with sync interval 0
+  and no tearing (shown at the next refresh) and only with room in the
+  swap chain: its frame latency is 1, and an image waits until the swap
+  chain's latency object says the last one is through (his latency
+  token). Vulkan presents only with Vertical sync off (immediate), at the
+  image's own refresh; with it on (FIFO) presenting ahead filled the swap
+  chain's queue and the present thread waited for images (race speed
+  0.988, 827 frames skipped), so there it shows real frames only.
+- **Polled, not timed.** He waits on the latency object and a timer; here
+  the present thread looks between its own work and wakes up shortly
+  before the next Present.
+- **No VRR, no composition-clock switching.** Only DWM's vblank on
+  Windows; elsewhere the pacer keeps to its own clock and the reported
+  rate. D3D12's frame statistics are nearly always late in a window that
+  is composed (the image is shown a refresh or two after the call), so
+  `flips` there says little.
+- Patching stays on one thread, as in step 7.
+
+Measured (2026-12-22, `tailsmachine`: RTX 4090, the game's 1280x720 window
+moved to the 144 Hz display (2560x1440, DWM composed), Dolphin Resort,
+3600 race frames a run, warm caches; Smooth motion columns are ranges or
+totals over the run's 5 s logs, ten windows a run):
+
+| | Frame ms, mean (p99) | Race speed | Images a frame (blended + real) | Late calls | Call interval p50 (p90) | Real frame held p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| D3D12, off | 16.728 (16.679) | 0.996 | | | | |
+| D3D12, Smooth motion | 16.730 (16.710) | 0.996 | 2.35 (1.95-2.34 + 0.06-0.22) | 2.2% | 6.94 (7.04-7.75) ms | 16.2-19.8 ms |
+| Vulkan, off | 16.668 (16.725) | 1.000 | | | | |
+| Vulkan, Smooth motion, validation | 16.699 (16.697) | 0.998 | 2.34 (1.89-2.31 + 0.08-0.23) | 1.3% | 6.95 (7.03-7.89) ms | 20.3-23.0 ms |
+| D3D12, Smooth motion, 60 Hz display | 16.731 (16.817) | 0.996 | real only, no runs | | | |
+| Vulkan, Smooth motion, Vertical sync on | 16.670 (22.514) | 1.000 | real only, no runs | | | |
+
+- At 144 Hz a logic frame is 2.4 refreshes, and nearly all of them now
+  show an image: 2.35 a frame on both backends, none dropped from the
+  queue, 63-98 blended slots a race skipped because their refresh had
+  passed (about 1%). The Present calls are 6.94 ms apart (one refresh) at
+  the median and 7.0-7.9 ms at p90; a call more than 1 ms after its issue
+  time is 1.3-2.2% of them.
+- The real frames are not late for the race: frame time, race speed and
+  skipped frames (6-11 a race) are those of the runs without it. A real
+  frame is shown 16-23 ms after it reached the present thread (one logic
+  step plus the pacer's margin, 4.7-10.6 ms), which is the "about a frame
+  later" the launcher's hint mentions.
+- The pacer's costs: a run 0.6-3.8 ms of GPU time (p90 a window), a real
+  frame 0.8-3.4 ms.
+- At 60 Hz nothing changes: the pacer is `real_only`, nothing is run and
+  frames are presented as before (the same frame times as off).
+- Vulkan with Vertical sync on shows real frames only; its frame times are
+  the 144 Hz refresh steps of a VSync-on window, and were not compared
+  with a VSync-on run without Smooth motion.
+- The Vulkan validation layer (written to a file) reported nothing over
+  the whole Smooth motion race. D3D12 ran without its debug layer.
+- The window was moved by a script onto the 144 Hz display, so it ran
+  windowed and composed; full screen (independent flip) was not measured.
+
+## What remains
+
+The port's steps are done; Smooth motion is off by default. Left open:
+
+1. **On by default** (his core's default) is for the maintainer to decide.
+2. **Full screen** (independent flip, where a Present is not composed) and
+   **VRR** displays were not measured, and his VRR and composition-clock
+   switching were not ported: the pacer plans for the fixed refresh rate
+   it is told.
+3. **Vulkan with Vertical sync on** shows real frames only (above).
+4. **The Mac** used for checks has a 60 Hz display only, where nothing
+   changes; ProMotion displays are untested, and macOS has no composition
+   clock fed to the pacer.
+5. Still as in step 7: the HUD and other 2D of a blended image are frame
+   N's, take-next is off, and patching is on one thread.
