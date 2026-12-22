@@ -66,6 +66,7 @@ size_t patch(const LiveFrame& a, const LiveFrame& b, std::span<const int> pairs,
 // The run'th of runs images between two frames, evenly spaced.
 inline double blend_t(uint32_t run, uint32_t runs) { return double(run + 1) / double(runs + 1); }
 
-// SFR_INTERP_BLEND=1 (with SFR_INTERP_KEEP): the kept frame's runs are blended.
+// SFR_INTERP_BLEND=1 (with SFR_INTERP_KEEP), or SFR_INTERP_PRESENT=1: the kept
+// frame's runs are blended.
 bool blend_enabled();
 }
