@@ -3,6 +3,7 @@
 // shown, so it can be run again later. Plain logic, tested without the game
 // (tests/frame_keep_test.cpp).
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <unordered_set>
 #include <vector>
@@ -33,7 +34,7 @@ public:
         auto& oldest = stages_.back();
         free.insert(free.end(), oldest.begin(), oldest.end());
         oldest.clear();
-        for (size_t i = stages_.size() - 1; i > 0; --i) stages_[i].swap(stages_[i - 1]);
+        for (std::size_t i = stages_.size() - 1; i > 0; --i) stages_[i].swap(stages_[i - 1]);
         stages_[0].swap(released);
         released.clear();
         ring_ = (ring_ + 1) % rings();
@@ -49,8 +50,8 @@ public:
         released.clear();
     }
     // Slots still held, oldest stage last (for tests and logs).
-    size_t held() const {
-        size_t count = 0;
+    std::size_t held() const {
+        std::size_t count = 0;
         for (const auto& stage : stages_) count += stage.size();
         return count;
     }
