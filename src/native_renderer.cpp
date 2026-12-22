@@ -8,6 +8,7 @@
 #include "spirv_bounded_descriptors.h"
 #include "spirv_vertex_inputs.h"
 #include "bounded_descriptor_cache.h"
+#include "frame_keep.h"
 #include <thread>
 #include <exception>
 #ifdef _WIN32
@@ -627,10 +628,21 @@ struct NativeRenderer::Impl {
     uint32_t ring_flushes = 0, textures_uploaded = 0, resolve_copies = 0, resolve_swaps = 0, texture_rewrites_same = 0;
     double texture_ms = 0;
     // Two upload rings: while the GPU renders one frame from one, the next
-    // frame fills the other (NativePresentation::after_flush).
-    std::unique_ptr<plume::RenderBuffer> rings[2];
-    uint8_t* rings_mapped[2] = {};
+    // frame fills the other (NativePresentation::after_flush). Three while
+    // race frames are kept to be run again (NativePresentation::keeps_frames,
+    // docs/frame-interpolation.md step 6): frame N runs again while N+1 is
+    // shown and the guest fills N+2. lifetime also says when released texture
+    // slots may be given out again.
+    static constexpr int max_rings = 3;
+    std::unique_ptr<plume::RenderBuffer> rings[max_rings];
+    uint8_t* rings_mapped[max_rings] = {};
     int ring_index = 0;
+    sfr::interp::FrameLifetime lifetime;
+    int ring_of(const plume::RenderBuffer* upload) const {
+        for (int i = 1; i < max_rings; ++i)
+            if (upload == rings[i].get()) return i;
+        return 0;
+    }
     uint64_t ring_offset = 0;
     // Vulkan: the uniform buffers each draw binds at its offsets in the ring
     // (set 2): vertex and pixel constants, shared constants, the skinning
@@ -638,7 +650,7 @@ struct NativeRenderer::Impl {
     // data (an absent palette), so the rings keep uniform_slack spare bytes.
     static constexpr std::array<uint64_t, 5> uniform_ranges{4096, 4096, 512, 16384, 256};
     static constexpr uint64_t uniform_slack = 32768;
-    std::array<std::unique_ptr<plume::RenderDescriptorSet>, 2> uniform_sets;
+    std::array<std::unique_ptr<plume::RenderDescriptorSet>, max_rings> uniform_sets;
     // vertex_cache's entries, by guest address (first readable view), size
     // and layout; buffers are never changed once filled, and ones dropped are
     // kept until the frames that may read them have finished.
@@ -747,8 +759,9 @@ struct NativeRenderer::Impl {
     int reserved_ring = 0;
     // Texture slots released during a frame stay reserved until the frame's
     // commands, which may still reference them, have completed; those of a
-    // frame still in flight wait one submission more.
-    std::vector<uint32_t> released_texture_indices, in_flight_texture_indices;
+    // frame still in flight wait one submission more (lifetime: and one more
+    // while frames are kept).
+    std::vector<uint32_t> released_texture_indices;
 
     // Vulkan without descriptor indexing (NativeGraphics::bounded_descriptors,
     // Issue #134): set 0 and set 1 are not the arrays of 4096 textures and
@@ -796,7 +809,7 @@ struct BoundedDescriptors {
     };
     VkDevice device = VK_NULL_HANDLE;
     VkDescriptorSetLayout texture_layout = VK_NULL_HANDLE, sampler_layout = VK_NULL_HANDLE;
-    std::array<Ring, 2> rings;
+    std::array<Ring, 3> rings;  // NativeRenderer::Impl::max_rings
     // The view each texture descriptor index holds (null when none), when
     // each last changed, and views that read as zero for each of the three
     // bindings: a set without partially bound descriptors needs one of the
@@ -1328,7 +1341,7 @@ NativeRenderer::NativeRenderer(NativeGraphics& graphics, NativePresentation& pre
             Impl::uniform_ranges.begin(), Impl::uniform_ranges.end());
 #endif
     if (!impl_->layout || !impl_->textures || !impl_->samplers || (survey_set && !impl_->survey) ||
-        (vulkan && (!impl_->uniform_sets[0] || !impl_->uniform_sets[1])))
+        (vulkan && std::any_of(impl_->uniform_sets.begin(), impl_->uniform_sets.end(), [](const auto& set) { return !set; })))
         unsupported(0, "native draw pipeline layout creation failed");
 
     if (survey_set) {
@@ -1412,7 +1425,8 @@ NativeRenderer::NativeRenderer(NativeGraphics& graphics, NativePresentation& pre
         upload.fence = device.createCommandFence();
     }
 
-    for (int i = 0; i < 2; ++i) {
+    impl_->lifetime.reset(NativePresentation::keeps_frames() ? 3 : 2);
+    for (int i = 0; i < int(impl_->lifetime.rings()); ++i) {
         impl_->rings[i] = device.createBuffer(plume::RenderBufferDesc::UploadBuffer(
             ring_size + Impl::uniform_slack, plume::RenderBufferFlag::VERTEX | plume::RenderBufferFlag::CONSTANT |
                                                  plume::RenderBufferFlag::INDEX));
@@ -1450,17 +1464,16 @@ NativeRenderer::NativeRenderer(NativeGraphics& graphics, NativePresentation& pre
         ++state->texture_generation;
         state->ring_offset = 0;
         auto& free = state->free_texture_indices;
-        free.insert(free.end(), state->in_flight_texture_indices.begin(), state->in_flight_texture_indices.end());
-        state->in_flight_texture_indices.clear();
         if (complete) {
-            free.insert(free.end(), state->released_texture_indices.begin(), state->released_texture_indices.end());
+            state->lifetime.completed(state->released_texture_indices, free);
         } else {
             // The frame just submitted still reads its ring and textures; the
-            // one before it has finished with the other ring.
-            state->in_flight_texture_indices.swap(state->released_texture_indices);
-            state->ring_index ^= 1;
+            // one before it has finished with the other ring (with three, the
+            // one before that has: a kept frame is run again until the frame
+            // after it is submitted).
+            state->lifetime.submitted(state->released_texture_indices, free);
+            state->ring_index = int(state->lifetime.ring());
         }
-        state->released_texture_indices.clear();
         // The bounded layout's sets go the way of the ring they were made
         // with: all of them when every submission has finished, otherwise
         // those of the ring the next draws fill. They are kept unless the
@@ -1471,8 +1484,8 @@ NativeRenderer::NativeRenderer(NativeGraphics& graphics, NativePresentation& pre
             // How many sets the frames made, now and then (frame counts flushes).
             if (state->frame % 600 == 0) {
                 std::cerr << "NATIVE_DESCRIPTORS bounded_sets=" << bounded->sets_made << " flushes=600 pools="
-                          << bounded->rings[0].pools.size() + bounded->rings[1].pools.size()
-                          << " kept=" << bounded->rings[0].sets.kept() + bounded->rings[1].sets.kept()
+                          << bounded->rings[0].pools.size() + bounded->rings[1].pools.size() + bounded->rings[2].pools.size()
+                          << " kept=" << bounded->rings[0].sets.kept() + bounded->rings[1].sets.kept() + bounded->rings[2].sets.kept()
                           << " resets=" << bounded->resets << '\n';
                 bounded->sets_made = bounded->resets = 0;
             }
@@ -2835,7 +2848,7 @@ void NativeRenderer::draw(const NativeDraw& draw) {
                 uint32_t(vs_offset), uint32_t(ps_offset), uint32_t(shared_offset),
                 uint32_t(base_offset + palette_rel), uint32_t(base_offset + loop_rel)};
             const auto* set = static_cast<const plume::VulkanDescriptorSet*>(
-                impl->uniform_sets[upload == impl->rings[0].get() ? 0 : 1].get());
+                impl->uniform_sets[impl->ring_of(upload)].get());
             vkCmdBindDescriptorSets(static_cast<plume::VulkanCommandList&>(list).vk, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     static_cast<const plume::VulkanPipelineLayout*>(impl->layout.get())->vk, 2, 1, &set->vk,
                                     uint32_t(Impl::uniform_ranges.size()), offsets);

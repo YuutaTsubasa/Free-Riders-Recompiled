@@ -22,6 +22,7 @@ struct PacingProbe::State {
     double window_start_ = 0;
     PacingDriver::Counters counters_at_start_{};
     uint64_t frames_ = 0, plans_ = 0, planned_blends_ = 0, planned_reals_ = 0;
+    uint32_t last_blends_ = 0;
     std::vector<double> intervals_, late_, hold_;
     void display(double hz, std::ostream& log);
     void arrive(double now, uint64_t frame, bool racing, std::ostream& log);
@@ -32,6 +33,7 @@ PacingProbe::PacingProbe() : state_(std::make_unique<State>()) {}
 PacingProbe::~PacingProbe() = default;
 void PacingProbe::display(double hz, std::ostream& log) { state_->display(hz, log); }
 void PacingProbe::arrive(double now, uint64_t frame, bool racing, std::ostream& log) { state_->arrive(now, frame, racing, log); }
+uint32_t PacingProbe::planned_blends() const { return state_->last_blends_; }
 
 void PacingProbe::State::display(double hz, std::ostream& log) {
     // SFR_INTERP_PACING_HZ=<rate>: plan as for a display of that rate (his
@@ -51,6 +53,7 @@ void PacingProbe::State::display(double hz, std::ostream& log) {
 
 void PacingProbe::State::arrive(double now, uint64_t frame, bool racing, std::ostream& log) {
     driver_.logic_frame(now, frame, racing);
+    last_blends_ = 0;
     if (!racing) {
         window_start_ = 0;
         return;
@@ -79,6 +82,7 @@ void PacingProbe::State::arrive(double now, uint64_t frame, bool racing, std::os
             driver_.real_queued(slot);
         } else {
             ++planned_blends_;
+            ++last_blends_;
             driver_.started(slot, now);
         }
         driver_.presented(slot.target, slot.target);
