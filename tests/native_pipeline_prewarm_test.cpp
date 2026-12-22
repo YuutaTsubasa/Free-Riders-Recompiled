@@ -258,6 +258,45 @@ void run() {
         }), "renderer destruction persists the newly learned state recipe");
     }
     environment("SFR_PIPELINE_PREWARM", "1");
+    // Several lanes (pipeline_preparation_lanes.h): fifteen write-mask
+    // variants and an unknown recipe, prepared by four threads. Every variant
+    // is ready for its first draw and the unknown one is skipped.
+    {
+        std::vector<sfr::PipelineRecipe> variants{unknown};
+        for (uint32_t mask = 1; mask <= 0xF; ++mask) {
+            auto variant = known;
+            variant.state.write_mask = mask;
+            variants.push_back(variant);
+        }
+        const auto many = directory / "lanes.manifest";
+        require(sfr::save_pipeline_manifest_file(many, variants, backend), "lane recipes saved");
+        environment("SFR_PIPELINE_MANIFEST", many.string());
+        environment("SFR_PIPELINE_MANIFEST_LOCAL", (directory / "lanes-local.manifest").string());
+        environment("SFR_PIPELINE_PREWARM_LANES", "4");
+        {
+            sfr::NativePresentation presentation(graphics, 16, 16);
+            std::unique_ptr<plume::RenderShader> vertex, pixel;
+            sfr::NativeRenderer renderer(graphics, presentation);
+            renderer.prepare_pipelines();
+            require(renderer.prepared_draws().size() == 15, "four lanes prepare every known variant once");
+            vertex = live_shader(graphics, *vertex_entry);
+            pixel = live_shader(graphics, *pixel_entry);
+            sfr::NativeDraw draw;
+            draw.vertex_count = 3;
+            draw.vertex_shader = vertex.get(); draw.pixel_shader = pixel.get();
+            draw.vertex_entry = vertex_entry; draw.pixel_entry = pixel_entry;
+            for (uint32_t mask = 1; mask <= 0xF; ++mask) {
+                draw.write_mask = mask;
+                clear(presentation);
+                renderer.draw(draw);
+                require(renderer.take_pipeline_work().created == 0, "each lane-prepared variant is reused by its draw");
+                if (mask == 0xF) require(presentation.readback_color() == prepared_pixels,
+                                         "a lane-prepared pipeline draws the same pixels");
+            }
+        }
+        environment("SFR_PIPELINE_PREWARM_LANES", "");
+        environment("SFR_PIPELINE_MANIFEST", shipped.string());
+    }
     // A previous pack can leave the entire local manifest full of obsolete
     // identities. They must be removed before applying the recipe capacity,
     // otherwise the valid bundled recipe never gets prepared or retained.

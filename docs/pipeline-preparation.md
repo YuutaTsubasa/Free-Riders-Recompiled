@@ -11,6 +11,23 @@ preparation and saved on this device, so later starts normally prepare much
 faster. A cache file alone does not guarantee every pipeline exists. Updating
 the GPU driver can invalidate that cache and require compilation again.
 
+Preparation uses several threads. The shaders are made first, on one thread,
+and take a small part of the time. The pipelines take nearly all of it,
+because the driver compiles them, and are made by half the processor's threads
+(at most eight; Direct3D 11 keeps one). Measured on 2026-12-22 on an RTX 4090
+desktop with 32 threads and empty driver caches, the first start took this
+long:
+
+| Threads | Direct3D 12 (465 pipelines) | Vulkan (455 pipelines) |
+| --- | --- | --- |
+| 1 (before) | 7.4 s | 8.3 s |
+| 4 | 3.8 s | 3.4 s |
+| 8 (the default here) | 2.4 s | 2.0 s |
+| 16 | 2.0 s | 1.3 s |
+
+With the driver cache from an earlier start, preparation took 0.34 s
+(Direct3D 12) and 0.18 s (Vulkan).
+
 `shaders.pack` contains translated shader code. A manifest is a separate list
 of observed shader combinations, vertex layouts, and raster/blend/depth/stencil
 settings. It contains no game textures, meshes, user settings, or driver binary
@@ -38,6 +55,15 @@ items, two-player modes and custom avatars may still introduce work during
 play. Render-target creation, texture upload and other loading work are also
 outside pipeline preparation. No game clock or FPS cap is changed.
 
+Measured on the desktop above with empty driver caches (2026-12-22): on the
+recorded route (Dolphin Resort, Sonic) the first race created no pipelines.
+Without preparation, the same race created about 250 pipelines and had 14
+(Direct3D 12) and 18 (Vulkan) frames over 33 ms caused by them, the longest
+1.3 s and 1.4 s. On the next course with Tails, 12 pipelines were missing from
+the lists. They caused 4 frames over 33 ms, the longest 0.27 s on Direct3D 12
+and 0.30 s on Vulkan, and were recorded for the next start. The remaining
+frames over 33 ms at the start of a race come from texture uploads.
+
 For recording, use the exact release shader pack and run representative scenes.
 After a normal exit copy the corresponding learned manifest beside that pack
 under its `pipelines-<backend>.manifest` name. The desktop and Android package
@@ -53,6 +79,7 @@ Developer overrides:
 | Variable | Purpose |
 | --- | --- |
 | `SFR_PIPELINE_PREWARM=0` | Disable preparation for a same-executable comparison; continue recording. |
+| `SFR_PIPELINE_PREWARM_LANES=<1-16>` | Number of threads that create pipelines; 1 is the former single thread. |
 | `SFR_PIPELINE_MANIFEST` | Override the packaged manifest path. |
 | `SFR_PIPELINE_MANIFEST_LOCAL` | Override the learned manifest path, e.g. isolate a capture. |
 | `SFR_PIPELINE_CACHE_PATH` | Existing Vulkan driver-cache override, independent of the manifest. |
