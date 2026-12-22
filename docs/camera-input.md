@@ -63,8 +63,8 @@ launcher 設定檔裡這兩項分別存成 `camera=kinect` 與 `camera=kinect_v2
    手的深度和身體其他部位照原樣傳給遊戲。比賽中手是動作，任何延遲都有代價，所以完全不處理。
    啟動器「體感」頁的「選單游標穩定」設定靜止圈半徑（1–30 公釐，0 關閉），即 `SFR_MENU_STEADY_RADIUS`（公釐）與
    `SFR_MENU_HAND_STEADY=0`（關閉）。
-   遊戲視窗的標題列每半秒更新 `[FPS 59.8 | 16.7/41.0 ms]  [Webcam 20 | 35 ms]  [Vulkan 100%]`：FPS、平均／最長畫格時間、
-   姿勢模型每秒判讀幾張與每張平均耗時、繪圖後端與渲染倍率；啟動器「畫面與效能」頁的「標題顯示效能數字」關閉時
+   遊戲視窗的標題列每半秒更新 `[FPS 59.8 | 16.7/41.0 ms]  [Webcam 20 | 35 ms]  [Vulkan 100% | 1920x1080]`：FPS、平均／最長畫格時間、
+   姿勢模型每秒判讀幾張與每張平均耗時、繪圖後端、渲染倍率與視窗大小（[window-title.md](window-title.md)）；啟動器「畫面與效能」頁的「標題顯示效能數字」關閉時
    （`SFR_TITLE_STATS=0`）標題不變。
    webcam 的骨架也會判斷暫停手勢（Pause Gesture：右手垂下、左手斜下 45 度舉著，暫停比賽），見
    [Kinect 說明](kinect-sensor.md)的「Pause Gesture／暫停手勢」。

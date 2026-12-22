@@ -643,6 +643,10 @@ struct NativePresentation::Impl {
     std::vector<BriefTouch> brief_touches;
     void read_touch_controls();
 #endif
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(SFR_IOS)
+    std::chrono::steady_clock::time_point title_since{};
+    void update_window_title();
+#endif
     void show_window();  // and full screen, when the game starts so
     std::unique_ptr<plume::RenderDescriptorSet> blit_texture, blit_sampler;
     std::unique_ptr<plume::RenderSampler> blit_sampler_object;
@@ -4582,8 +4586,55 @@ void NativePresentation::pump_events() {
         impl_->close_requested = true;  // back to the launcher
     }
 #endif
+#if !defined(__ANDROID__) && !defined(SFR_IOS)
+    impl_->update_window_title();
+#endif
 #endif
 }
+
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(SFR_IOS)
+// The window's title says how the game runs, as on Windows (window_title.cpp):
+// every half second the frame rate and frame times, how often a body arrives,
+// the graphics and the window's size. Set here, on the thread that pumps the
+// window's events. SFR_TITLE_STATS=0 (the launcher's Performance switch)
+// leaves the title alone.
+void NativePresentation::Impl::update_window_title() {
+    static const bool wanted = [] {
+        const char* const text = std::getenv("SFR_TITLE_STATS");
+        return !(text && *text == '0');
+    }();
+    if (!wanted || !window) return;
+    using clock = std::chrono::steady_clock;
+    const clock::time_point now = clock::now();
+    if (!title_since.time_since_epoch().count()) {
+        title_since = now;
+        take_title_stats();
+        return;
+    }
+    const double seconds = std::chrono::duration<double>(now - title_since).count();
+    if (seconds < 0.5) return;
+    title_since = now;
+    const TitleStats stats = take_title_stats();
+    static const char body = title_body_source(std::getenv("SFR_CAMERA"));
+    static const std::string graphics =
+        std::string(selected_graphics_backend() == GraphicsBackend::vulkan ? "Vulkan" : "D3D12") + ' ' +
+        std::to_string(render_scale::parse_percent(std::getenv("SFR_RENDER_SCALE"))) + '%';
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(window, &width, &height);
+    const std::string title =
+        "Sonic Free Riders" +
+        title_stats_text(stats.frames / seconds, stats.worst_frame_ms, body,
+                         (body == 'k' ? stats.kinect_frames : stats.pose_estimates) / seconds,
+                         stats.pose_estimates ? stats.pose_ms / stats.pose_estimates : 0.0, graphics,
+                         uint32_t(std::max(width, 0)), uint32_t(std::max(height, 0)));
+    SDL_SetWindowTitle(window, title.c_str());
+    static bool told = false;
+    if (!told) {
+        told = true;
+        std::cerr << "NATIVE_WINDOW_TITLE stats=1\n";
+    }
+}
+#endif
 
 #ifndef _WIN32
 // Touches in window coordinates become game-image coordinates through the

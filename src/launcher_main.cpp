@@ -220,8 +220,8 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"Above 1, a slower computer keeps the race at full speed with fewer frames drawn.",
      "大於 1 時，較慢的電腦也能維持比賽速度，但畫面較不流暢。"},
     {"Performance in the window title", "標題顯示效能數字"},
-    {"The game window's title shows, every half second, the frame rate, the average and longest frame, the graphics, and how often the Kinect or webcam body arrives. Applies on the next game launch.",
-     "遊戲視窗的標題每半秒顯示 FPS、平均與最長畫格時間、繪圖後端與倍率，以及 Kinect 或 webcam 骨架每秒幾格。下次啟動遊戲時套用。"},
+    {"The game window's title shows, every half second, the frame rate, the average and longest frame, the graphics and window size, and how often the Kinect or webcam body arrives. Applies on the next game launch.",
+     "遊戲視窗的標題每半秒顯示 FPS、平均與最長畫格時間、繪圖後端、倍率與視窗大小，以及 Kinect 或 webcam 骨架每秒幾格。下次啟動遊戲時套用。"},
     {"Camera", "攝影機"},
     {"Webcam tracks your body for Player 1. Controller input takes priority; after 1.5 seconds idle, fresh camera tracking resumes. Lost tracking falls back to the controller. Player 2 keeps its assigned controller.",
      "「Webcam」追蹤你的身體來控制 1P。操作手把時優先接手，停止操作 1.5 秒後恢復攝影機追蹤；失去追蹤時退回手把。2P 保留原本指定的手把。"},
@@ -4094,8 +4094,9 @@ struct Launcher {
         const float switch_width = ImGui::GetFrameHeight() * 1.9f;
         setting_row(tr(VertexCache), tr(VertexCacheHint), switch_width, scale, [&] { toggle("##vertex", &settings.vertex_cache); });
         setting_row(tr(GpuPipeline), tr(GpuPipelineHint), switch_width, scale, [&] { toggle("##pipeline", &settings.gpu_pipeline); });
-#ifdef _WIN32
-        // Only the Windows game writes its title (window_title.cpp).
+#if !defined(__ANDROID__) && !defined(SFR_IOS)
+        // Desktop games write their window's title (window_title.cpp on
+        // Windows, NativePresentation::Impl::update_window_title elsewhere).
         setting_row(tr(TitleStats), tr(TitleStatsHint), switch_width, scale, [&] { toggle("##title_stats", &settings.title_stats); });
 #endif
         // Drawn in the game itself, so every platform has it (Issue #236).

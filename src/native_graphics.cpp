@@ -313,6 +313,13 @@ void NativeGraphics::initialize() {
                                           SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
 #endif
     if (!window) throw std::runtime_error(std::string("failed to create the SDL window: ") + SDL_GetError());
+    // The screen stays on while the game runs: a player on a Kinect, a webcam
+    // or a pad touches no keyboard or mouse (Issue #97 on Windows,
+    // native_presentation.cpp). SDL's video already does so unless
+    // SDL_HINT_VIDEO_ALLOW_SCREENSAVER says otherwise; said here so a hint
+    // cannot undo it. On Android it is FLAG_KEEP_SCREEN_ON on the activity's
+    // window (SDLActivity), elsewhere the desktop's screensaver inhibit.
+    SDL_DisableScreenSaver();
 #if !defined(__ANDROID__) && !defined(__APPLE__)
     {
         // The launcher's icon on the game window too. Without it X11
