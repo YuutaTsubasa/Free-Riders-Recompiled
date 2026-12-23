@@ -152,3 +152,28 @@ pixel dimensions.
 For comparisons, keep output size, internal resolution, graphics backend and
 scene fixed. Change one setting at a time and use the
 [performance measurement procedure](benchmarking.md).
+
+## Quality options
+
+Three launcher settings below Render Size change how the frame is drawn. Each
+one's default keeps the game's own look and cost. They come from knuckleslee's
+experimental core (PR #467: `CORE_ANISOTROPY`, `CORE_SHADOW_SCALE` and
+`CORE_RADIAL_BLUR`), carried over to this renderer.
+
+| Setting (`settings.ini`) | Launcher passes | What it does |
+| --- | --- | --- |
+| Anisotropic filtering (`anisotropy=0`, 2, 4, 8, 16) | `SFR_ANISOTROPY` | Forces that much anisotropic filtering on the game's textures that already filter linearly both ways (minify and magnify). Point-filtered textures and the game's resolved frame copies keep the game's sampler. On Direct3D 12 and 11 an anisotropic sampler also filters between mip levels linearly. The log prints `NATIVE_ANISOTROPY level=`. |
+| Shadow resolution (`shadow_scale=0`, 1, 2, 4) | `SFR_SHADOW_SCALE` | 0 follows Render Size, as before. 1, 2 or 4 draw the shadow map, the game's one 768 x 768 render surface, at that multiple of 768 whatever Render Size is (1x can lower it when Render Size is above 1.0x). Resolves out of it carry its own ratio to the shaders that sample it. The log prints `NATIVE_SHADOW_SCALE times=`. |
+| Motion blur (`motion_blur=1`) | `SFR_MOTION_BLUR` | 0 skips the game's radial blur pass at high speed (`sub_82446B80`); the heat haze is a separate pass and stays. The log prints `GAME_PATCH motion_blur enabled=`. |
+
+Not carried over: his `CORE_MSAA` and `CORE_TRANSPARENCY_AA`. The game asks
+for 2x multisampling on its main view from the first device reset on, and his
+core honours that with a multisampled twin of each main target. This renderer
+has no multisampled targets anywhere: pipelines are keyed without a sample
+count, and every place that reads a target back (resolves into textures, the
+frame blend, screenshots and present) copies single-sample textures. Doing it
+needs the sample count in the pipeline key, the pipeline manifests and caches,
+a colour resolve and a depth sample-0 copy at each of those reads, and a seed
+of the multisampled twin after one-sample writes. Transparency antialiasing
+(alpha to coverage on alpha-tested draws) only works on multisampled targets,
+so it waits for that.

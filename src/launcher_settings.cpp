@@ -126,6 +126,15 @@ LauncherSettings parse_launcher_settings(const std::string& text) {
         else if (key == "vsync") read_flag(value, settings.vsync);
         else if (key == "sharp_scaling") read_flag(value, settings.sharp_scaling);
         else if (key == "smooth_motion") read_flag(value, settings.smooth_motion);
+        else if (key == "anisotropy") {
+            uint32_t level = 0;
+            read_number(value, 0, 16, level);
+            if (level == 0 || level == 2 || level == 4 || level == 8 || level == 16) settings.anisotropy = level;
+        } else if (key == "shadow_scale") {
+            uint32_t scale = 0;
+            read_number(value, 0, 4, scale);
+            if (scale != 3) settings.shadow_scale = scale;
+        } else if (key == "motion_blur") read_flag(value, settings.motion_blur);
         else if (key == "audio") read_flag(value, settings.audio);
         else if (key == "volume") read_number(value, 0, 100, settings.volume);
         else if (key == "skip_movies") read_flag(value, settings.skip_movies);
@@ -250,6 +259,9 @@ std::string format_launcher_settings(const LauncherSettings& s) {
         << "vsync=" << s.vsync << '\n'
         << "sharp_scaling=" << s.sharp_scaling << '\n'
         << "smooth_motion=" << s.smooth_motion << '\n'
+        << "anisotropy=" << s.anisotropy << '\n'
+        << "shadow_scale=" << s.shadow_scale << '\n'
+        << "motion_blur=" << s.motion_blur << '\n'
         << "audio=" << s.audio << '\n'
         << "volume=" << s.volume << '\n'
         << "skip_movies=" << s.skip_movies << '\n'
@@ -488,6 +500,9 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
         {"SFR_INTERP_KEEP", ""},
         {"SFR_INTERP_BLEND", ""},
         {"SFR_INTERP_PACING", ""},
+        {"SFR_ANISOTROPY", std::to_string(s.anisotropy)},
+        {"SFR_SHADOW_SCALE", std::to_string(s.shadow_scale)},
+        {"SFR_MOTION_BLUR", s.motion_blur ? "1" : "0"},
 #ifdef _WIN32
         {"SFR_GRAPHICS", s.d3d11 ? "d3d11" : s.vulkan ? "vulkan" : "d3d12"},
 #else
