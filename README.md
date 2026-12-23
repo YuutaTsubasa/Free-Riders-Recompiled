@@ -72,6 +72,9 @@ What works today:
   game-driven animation and hand-held items.
 - File-replacement mods in HedgeModManager's format, managed in the
   launcher's Mods tab ([Mods](docs/mods.md)).
+- Screenshots on a key (F12 by default) or a controller's Share button, saved
+  as PNG or JPEG in your Pictures folder without slowing the game
+  ([Screenshots](docs/screenshots.md)).
 
 Known limits:
 

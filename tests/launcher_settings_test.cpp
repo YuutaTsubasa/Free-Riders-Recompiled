@@ -748,6 +748,47 @@ void menu_steady_settings() {
                 "an out-of-range circle keeps the default");
 }
 
+void screenshot_settings() {
+    const sfr::LauncherSettings defaults;
+    const std::string written = sfr::format_launcher_settings(defaults);
+    require(defaults.screenshot_key == 0x7B && defaults.screenshot_pad && defaults.screenshot_directory.empty() &&
+                defaults.screenshot_format == "png" && written.find("screenshot_key=F12\n") != std::string::npos &&
+                written.find("screenshot_format=png\n") != std::string::npos,
+            "screenshots start on F12, the Share button, the Pictures folder and PNG");
+#if defined(__ANDROID__) || defined(SFR_IOS)
+    require(value_of(defaults, "SFR_SCREENSHOT_KEY") == "none" && value_of(defaults, "SFR_SCREENSHOT_PAD") == "0",
+            "a phone takes its own screenshots");
+#else
+    require(value_of(defaults, "SFR_SCREENSHOT_KEY") == "F12" && value_of(defaults, "SFR_SCREENSHOT_PAD") == "1" &&
+                value_of(defaults, "SFR_SCREENSHOT_DIR").empty() && value_of(defaults, "SFR_SCREENSHOT_FORMAT") == "png",
+            "the defaults reach the game");
+    const auto chosen = sfr::parse_launcher_settings(
+        "screenshot_key=P\nscreenshot_pad=0\nscreenshot_directory=shots\nscreenshot_format=jpeg\n");
+    require(chosen.screenshot_key == 'P' && !chosen.screenshot_pad && chosen.screenshot_format == "jpeg" &&
+                value_of(chosen, "SFR_SCREENSHOT_KEY") == "P" && value_of(chosen, "SFR_SCREENSHOT_PAD") == "0" &&
+                value_of(chosen, "SFR_SCREENSHOT_FORMAT") == "jpeg",
+            "chosen screenshot settings reach the game");
+    const std::string folder = value_of(chosen, "SFR_SCREENSHOT_DIR", "launcher");
+    require(!folder.empty() && folder != "shots" && folder.size() > 5 && folder.substr(folder.size() - 5) == "shots",
+            "a relative folder is from the launcher");
+    const std::string again = sfr::format_launcher_settings(chosen);
+    require(again.find("screenshot_key=P\n") != std::string::npos && again.find("screenshot_pad=0\n") != std::string::npos &&
+                again.find("screenshot_directory=shots\n") != std::string::npos &&
+                again.find("screenshot_format=jpeg\n") != std::string::npos,
+            "chosen screenshot settings survive a save");
+    const auto none = sfr::parse_launcher_settings("screenshot_key=none\n");
+    require(none.screenshot_key == 0 && value_of(none, "SFR_SCREENSHOT_KEY") == "none" &&
+                sfr::format_launcher_settings(none).find("screenshot_key=none\n") != std::string::npos,
+            "no screenshot key");
+    const auto taken = sfr::parse_launcher_settings("screenshot_key=Q\n");  // LB's
+    require(sfr::screenshot_key_taken(taken) && value_of(taken, "SFR_SCREENSHOT_KEY") == "none" &&
+                !sfr::screenshot_key_taken(defaults),
+            "a key the controls use is not also the screenshot key");
+#endif
+    const auto bad = sfr::parse_launcher_settings("screenshot_key=Nope\nscreenshot_format=bmp\n");
+    require(bad.screenshot_key == 0x7B && bad.screenshot_format == "png", "unknown values keep the defaults");
+}
+
 void menu_cursor_settings() {
     const sfr::LauncherSettings defaults;
     require(defaults.mouse_cursor_smoothing == -1 && defaults.body_cursor_smoothing == -1 &&
@@ -1225,6 +1266,7 @@ int main() {
         motion_trace_settings();
         menu_steady_settings();
         menu_cursor_settings();
+        screenshot_settings();
         kinect_v2_view_settings();
         save_directory_settings();
         title_stats_settings();

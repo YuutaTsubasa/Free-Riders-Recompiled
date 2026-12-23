@@ -132,6 +132,12 @@ player2_pad=...
 貼圖也記；`SFR_BUTTON_PROMPTS=xbox|playstation|keyboard|touch` 固定用某種按鍵圖示（截圖用）。
 `SFR_ASPECT_TRACE_SHOTS=1` 讓 `SFR_ASPECT_TRACE` 記錄 `SFR_SCREENSHOT` 會存下的那幾格（`shot=` 是檔名編號）。
 
+## 截圖
+
+分頁最下面的「截圖」：截圖按鍵（預設 F12）、手把的分享鍵（Windows 以外）、格式（PNG／JPEG）和
+資料夾（預設是「圖片」裡的 Free Riders Recompiled）。玩家操作已經用到的鍵不能選。手機上沒有這一節。
+細節見 [截圖](screenshots.md)。
+
 ## 用手把操作啟動器
 
 整個啟動器都能只用手把操作：

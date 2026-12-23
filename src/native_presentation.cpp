@@ -23,6 +23,7 @@
 #include "title_stats.h"
 #include "frame_keep.h"
 #include "frame_blend_live.h"
+#include "screenshot.h"
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
@@ -522,6 +523,39 @@ struct NativePresentation::Impl {
     std::unique_ptr<plume::RenderCommandList> spare_list;
     std::unique_ptr<plume::RenderCommandFence> spare_fence;
     bool spare_in_flight = false;
+    // Screenshots (request_capture). The wanted one is taken by the present
+    // that records it; in flight until `presents` has moved far enough past
+    // it that its list (and any run of it again, SFR_INTERP_KEEP) is done;
+    // then read and handed on by the capture thread. Buffers it is done with
+    // are let go on the guest's thread.
+    struct Capture {
+        std::unique_ptr<plume::RenderBuffer> buffer;
+        uint64_t offset = 0, row_pitch = 0;
+        uint64_t present = 0;
+        NativePresentation::CapturedFrame frame;
+        std::function<void(NativePresentation::CapturedFrame&&)> done;
+    };
+    std::mutex capture_mutex;
+    std::function<void(NativePresentation::CapturedFrame&&)> capture_wanted;
+    std::vector<Capture> captures_in_flight, captures_ready, captures_retired;
+    std::atomic<uint64_t> capture_presents{0};
+    std::condition_variable capture_wake;
+    bool capture_stop = false;
+    std::thread capture_thread;
+    void record_capture();
+    void hand_on_captures();
+    void capture_loop();
+    void stop_captures() {
+        {
+            std::lock_guard lock(capture_mutex);
+            capture_stop = true;
+        }
+        capture_wake.notify_all();
+        if (capture_thread.joinable()) capture_thread.join();
+        captures_in_flight.clear();
+        captures_ready.clear();
+        captures_retired.clear();
+    }
     static bool pipelined() {
         static const bool enabled = [] {
             const char* const text = std::getenv("SFR_GPU_PIPELINE");
@@ -678,6 +712,11 @@ struct NativePresentation::Impl {
         plume::RenderViewport viewport;
         std::array<uint32_t, 32> constants{};
         PresentFill prompts, notice;
+        // A screenshot of this frame (request_capture), and what the window
+        // shows of it.
+        std::function<void(NativePresentation::CapturedFrame&&)> capture;
+        uint32_t area_width = 0, area_height = 0;
+        float shape = 0.0f;
     } present_state;
     void present_fill(const PresentFill& fill);
     // source (with the set the blit samples it with): a pool image
@@ -731,6 +770,9 @@ struct NativePresentation::Impl {
                 if (std::exchange(show_pending[i], false)) graphics->queue().waitForCommandFence(show_fences[i].get());
             if (std::exchange(restore_pending, false)) graphics->queue().waitForCommandFence(restore_fence.get());
         }
+        // A screenshot on its way finishes (the GPU is idle) before its
+        // buffer goes with the device.
+        try { stop_captures(); } catch (...) {}
         fence.reset();
         command_list.reset();
         spare_fence.reset();
@@ -2926,6 +2968,139 @@ std::vector<uint8_t> NativePresentation::readback_color() {
 #endif
 }
 
+void NativePresentation::request_capture(std::function<void(CapturedFrame&&)> done) {
+    std::lock_guard lock(impl_->capture_mutex);
+    impl_->capture_wanted = std::move(done);
+}
+
+// Into the frame's list, before its present: the frame's colour into a
+// readback buffer, as readback_color copies it, without submitting.
+void NativePresentation::Impl::record_capture() {
+    Capture capture;
+    capture.done = std::move(present_state.capture);
+    present_state.capture = nullptr;
+    capture.frame.width = render_width;
+    capture.frame.height = render_height;
+    capture.frame.area_width = present_state.area_width;
+    capture.frame.area_height = present_state.area_height;
+    capture.frame.shape = present_state.shape;
+    constexpr uint32_t bytes_per_pixel = 4;
+    capture.row_pitch = uint64_t(render_width) * bytes_per_pixel;
+    uint64_t total = capture.row_pitch * render_height;
+#ifdef _WIN32
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    if (graphics->backend() == GraphicsBackend::d3d12) {
+        const auto resource_desc = static_cast<plume::D3D12Texture*>(color.get())->d3d->GetDesc();
+        UINT row_count = 0;
+        UINT64 row_bytes = 0;
+        static_cast<plume::D3D12Device*>(&graphics->device())->d3d->GetCopyableFootprints(
+            &resource_desc, 0, 1, 0, &footprint, &row_count, &row_bytes, &total);
+        if (footprint.Footprint.Format != DXGI_FORMAT_B8G8R8A8_UNORM || row_count != render_height ||
+            row_bytes != uint64_t(render_width) * bytes_per_pixel) {
+            std::cerr << "SCREENSHOT refused=footprint\n";
+            return;
+        }
+        capture.offset = footprint.Offset;
+        capture.row_pitch = footprint.Footprint.RowPitch;
+    }
+#endif
+    capture.buffer = graphics->device().createBuffer(plume::RenderBufferDesc::ReadbackBuffer(total));
+    if (!capture.buffer) {
+        std::cerr << "SCREENSHOT refused=buffer\n";
+        return;
+    }
+    command_list->barriers(plume::RenderBarrierStage::COPY,
+        plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COPY_SOURCE));
+    if (graphics->backend() == GraphicsBackend::vulkan) {
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {render_width, render_height, 1};
+        vkCmdCopyImageToBuffer(static_cast<plume::VulkanCommandList*>(command_list.get())->vk,
+                               static_cast<plume::VulkanTexture*>(color.get())->vk, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               static_cast<plume::VulkanBuffer*>(capture.buffer.get())->vk, 1, &region);
+    }
+#ifdef _WIN32
+    else if (graphics->backend() == GraphicsBackend::d3d11) {
+        command_list->copyTextureRegion(
+            plume::RenderTextureCopyLocation::PlacedFootprint(capture.buffer.get(), plume::RenderFormat::B8G8R8A8_UNORM,
+                                                              render_width, render_height, 1, render_width),
+            plume::RenderTextureCopyLocation::Subresource(color.get()));
+    } else {
+        D3D12_TEXTURE_COPY_LOCATION destination{};
+        destination.pResource = static_cast<plume::D3D12Buffer*>(capture.buffer.get())->d3d;
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        destination.PlacedFootprint = footprint;
+        D3D12_TEXTURE_COPY_LOCATION source{};
+        source.pResource = static_cast<plume::D3D12Texture*>(color.get())->d3d;
+        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        static_cast<plume::D3D12CommandList*>(command_list.get())->d3d->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    }
+#endif
+    command_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+        plume::RenderTextureBarrier(color.get(), plume::RenderTextureLayout::COLOR_WRITE));
+    capture.present = capture_presents.load(std::memory_order_relaxed);
+    std::lock_guard lock(capture_mutex);
+    captures_in_flight.push_back(std::move(capture));
+}
+
+// The guest's thread, at each present: buffers done with go; captures whose
+// list is long finished go to the capture thread. Four presents: the frame
+// after it waits for it before submitting, and a kept frame runs once more.
+void NativePresentation::Impl::hand_on_captures() {
+    std::vector<Capture> retired;
+    bool woken = false;
+    {
+        std::lock_guard lock(capture_mutex);
+        retired.swap(captures_retired);
+        const uint64_t now = capture_presents.load(std::memory_order_acquire);
+        for (auto it = captures_in_flight.begin(); it != captures_in_flight.end();) {
+            if (now >= it->present + 4) {
+                captures_ready.push_back(std::move(*it));
+                it = captures_in_flight.erase(it);
+                woken = true;
+            } else {
+                ++it;
+            }
+        }
+        if (woken && !capture_thread.joinable()) capture_thread = std::thread([this] { capture_loop(); });
+    }
+    if (woken) capture_wake.notify_one();
+}
+
+void NativePresentation::Impl::capture_loop() {
+    for (;;) {
+        Capture capture;
+        {
+            std::unique_lock lock(capture_mutex);
+            capture_wake.wait(lock, [&] { return capture_stop || !captures_ready.empty(); });
+            if (captures_ready.empty()) return;
+            capture = std::move(captures_ready.front());
+            captures_ready.erase(captures_ready.begin());
+        }
+        NativePresentation::CapturedFrame frame = std::move(capture.frame);
+        const auto* mapped = static_cast<const uint8_t*>(capture.buffer->map());
+        if (mapped) {
+            const size_t row = size_t(frame.width) * 4;
+            frame.bgra.resize(row * frame.height);
+            for (uint32_t y = 0; y < frame.height; ++y)
+                std::memcpy(frame.bgra.data() + row * y, mapped + capture.offset + capture.row_pitch * y, row);
+            capture.buffer->unmap();
+        } else {
+            std::cerr << "SCREENSHOT refused=map\n";
+        }
+        auto done = std::move(capture.done);
+        {
+            std::lock_guard lock(capture_mutex);
+            captures_retired.push_back(std::move(capture));
+        }
+        if (done && !frame.bgra.empty()) {
+            try { done(std::move(frame)); }
+            catch (const std::exception& error) { std::cerr << "SCREENSHOT failed=" << error.what() << '\n'; }
+        }
+    }
+}
+
 std::string NativePresentation::Impl::swap_chain_result(bool present) const {
     if (graphics->backend() != GraphicsBackend::vulkan || !swap_chain) return {};
     const auto* vulkan = static_cast<const plume::VulkanSwapChain*>(swap_chain.get());
@@ -4147,6 +4322,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
     // been read.
     const bool stamp = pace_frame && frame_timer && read_frame_timer();
     const auto record = [&](bool end_stamp) {
+        if (present_state.capture) record_capture();
         if (!pace_frame) record_present(swap_texture, texture_index, queued);
         else if (real_image != ~0u) record_real(real_image);
         if (end_stamp) command_list->writeTimestamp(frame_timer.get(), 1);
@@ -4213,6 +4389,7 @@ bool NativePresentation::Impl::present_frame(bool queued) {
             }
         }
     }
+    capture_presents.fetch_add(1, std::memory_order_release);
     if (blend_dump.due) dump_blend();
     if (third_list && probe_racing) log_keep();
     if (pace_frame) {
@@ -4411,6 +4588,9 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         std::lock_guard lock(impl_->avatar_notice_lock);
         model_line = impl_->avatar_notice.line(now);
     }
+    // "SCREENSHOT SAVED" for a moment (screenshot.h): drawn over the frame
+    // after it is copied, so never in a screenshot.
+    if (model_line.empty()) model_line = sfr::screenshot::current_line();
     // The button prompts under the game's pose figures (Issue #284,
     // control_prompts.h), drawn after the blit.
     const std::vector<prompts::Sighting> sightings = prompts::enabled() ? prompts::take_sightings() : std::vector<prompts::Sighting>{};
@@ -4419,6 +4599,21 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // What to show is decided here; record_present puts it in the frame's list
     // and present_frame submits and shows it, on either thread.
     auto& frame = impl_->present_state;
+    impl_->hand_on_captures();
+    {
+        // One a present refused (no image) still waits in the frame.
+        std::lock_guard lock(impl_->capture_mutex);
+        if (!frame.capture && impl_->capture_wanted) {
+            frame.capture = std::move(impl_->capture_wanted);
+            impl_->capture_wanted = nullptr;
+        }
+    }
+    if (frame.capture) {
+        const auto shown = impl_->render_rectangle({0, 0, int32_t(shown_width), int32_t(shown_height)});
+        frame.area_width = uint32_t(shown.right);
+        frame.area_height = uint32_t(shown.bottom);
+        frame.shape = impl_->presented_aspect;
+    }
     frame.stretch = stretch;
     frame.width = out_width;
     frame.height = out_height;

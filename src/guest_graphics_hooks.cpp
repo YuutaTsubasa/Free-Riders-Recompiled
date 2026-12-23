@@ -27,6 +27,8 @@
 #include "achievement_overlay.h"
 #include "frame_pairing.h"
 #include "pacing_probe.h"
+#include "screenshot.h"
+#include "input_bindings.h"
 #include <map>
 #include <plume_render_interface.h>
 #include <algorithm>
@@ -249,6 +251,107 @@ void save_screenshot() {
         path=numbered;
     }
     write_framebuffer(path);
+}
+
+// Screenshots a player takes (screenshot.h: the key, the pad's Share button,
+// the folder and the format are the launcher's). The copy and the read back
+// are the presentation's, the encoding and the file the capture thread's:
+// the frame goes on as if nothing happened.
+// SFR_TEST_SCREENSHOT_AT=<present>[,<present>...] takes them at those
+// presents (counted from the first), and logs the time between presents
+// around each (SCREENSHOT_FRAMES); SFR_TEST_SCREENSHOT_SYNC=1 takes them the
+// old way instead (readback_color, waiting for the GPU) to compare.
+void take_screenshots() {
+    using namespace sfr::screenshot;
+    static const int key=[]{ const char* t=std::getenv("SFR_SCREENSHOT_KEY"); return t&&*t ? sfr::key_from_name(t) : 0x7B; }();
+    static const bool pad=[]{ const char* t=std::getenv("SFR_SCREENSHOT_PAD"); return t&&*t=='1'; }();
+    static const Format format=[]{ const char* t=std::getenv("SFR_SCREENSHOT_FORMAT"); return format_from_name(t?t:"png"); }();
+    static const std::string directory=[]{ const char* t=std::getenv("SFR_SCREENSHOT_DIR"); return t&&*t ? std::string(t) : default_directory(); }();
+    static const std::vector<uint32_t> at=[]{
+        std::vector<uint32_t> presents;
+        const char* t=std::getenv("SFR_TEST_SCREENSHOT_AT");
+        for(const char* p=t; p && *p; ) {
+            char* end=nullptr;
+            const unsigned long n=std::strtoul(p,&end,10);
+            if(end==p) break;
+            presents.push_back(uint32_t(n));
+            p=*end==',' ? end+1 : end;
+        }
+        return presents;
+    }();
+    static const bool sync=[]{ const char* t=std::getenv("SFR_TEST_SCREENSHOT_SYNC"); return t&&*t=='1'; }();
+    static Trigger key_trigger, pad_trigger;
+    static uint32_t presents=0;
+    ++presents;
+    // The time between presents, the ten before a test shot and the ten after.
+    static std::chrono::steady_clock::time_point previous{};
+    static std::array<double,10> before{};
+    static uint32_t after_left=0, measured=0;
+    static std::string after_line;
+    const auto now=std::chrono::steady_clock::now();
+    if(!at.empty()) {
+        if(previous!=std::chrono::steady_clock::time_point{}) {
+            const double ms=std::chrono::duration<double,std::milli>(now-previous).count();
+            if(after_left) {
+                char text[24]; std::snprintf(text,sizeof text," %.2f",ms);
+                after_line+=text;
+                if(!--after_left) std::cerr<<"SCREENSHOT_FRAMES after="<<after_line<<'\n';
+            }
+            before[measured++%before.size()]=ms;
+        }
+        previous=now;
+    }
+    bool wanted=false;
+    if(key) wanted|=key_trigger.pressed(sfr::host_key_down(key));
+    if(pad) wanted|=pad_trigger.pressed(sfr::host_share_down());
+    const bool test=std::find(at.begin(),at.end(),presents)!=at.end();
+    if(!wanted && !test) return;
+    if(test) {
+        std::string line;
+        for(size_t i=0;i<before.size() && i<measured;++i) {
+            char text[24]; std::snprintf(text,sizeof text," %.2f",before[(measured-(std::min)(measured,uint32_t(before.size()))+i)%before.size()]);
+            line+=text;
+        }
+        std::cerr<<"SCREENSHOT_FRAMES present="<<presents<<" sync="<<sync<<" before="<<line<<'\n';
+        after_left=uint32_t(before.size());
+        after_line.clear();
+    }
+    if(directory.empty()) {
+        std::cerr<<"SCREENSHOT refused=no_folder\n";
+        return;
+    }
+    const auto requested=std::chrono::steady_clock::now();
+    const auto finish=[requested](sfr::NativePresentation::CapturedFrame&& frame) {
+        const auto read=std::chrono::steady_clock::now();
+        const auto shown=shown_picture(frame.bgra,frame.width,frame.height,frame.area_width,frame.area_height,frame.shape);
+        std::string error;
+        const std::string path=save(format,directory,shown,frame.width,frame.height,&error);
+        const auto written=std::chrono::steady_clock::now();
+        if(path.empty()) {
+            std::cerr<<"SCREENSHOT failed="<<error<<" folder="<<directory<<'\n';
+            say("SCREENSHOT FAILED");
+            return;
+        }
+        std::cerr<<"SCREENSHOT saved="<<path<<" size="<<frame.width<<'x'<<frame.height
+                 <<" read_ms="<<std::chrono::duration<double,std::milli>(read-requested).count()
+                 <<" encode_write_ms="<<std::chrono::duration<double,std::milli>(written-read).count()<<'\n';
+        say("SCREENSHOT SAVED");
+    };
+    auto& presentation=graphics().presentation();
+    if(sync) {
+        sfr::NativePresentation::CapturedFrame frame;
+        frame.bgra=presentation.readback_color();
+        frame.width=presentation.render_width();
+        frame.height=presentation.render_height();
+        const auto logical=presentation.presented_area();
+        const auto rectangle=presentation.render_rectangle(plume::RenderRect(0,0,int32_t(logical.first),int32_t(logical.second)));
+        frame.area_width=uint32_t(rectangle.right);
+        frame.area_height=uint32_t(rectangle.bottom);
+        frame.shape=presentation.presented_aspect();
+        finish(std::move(frame));
+        return;
+    }
+    presentation.request_capture(finish);
 }
 
 // SFR_DRAW_CAPTURE=1 (Test options, Issue #344): for a report of scenery or
@@ -684,6 +787,7 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
     // Preload in the menu; actual geometry is drawn in the Avatar's pass.
     graphics().presentation().prepare_player_model();
     save_screenshot();
+    take_screenshots();
     trace_flat_frames();
     // Submitting the frame and waiting for it: what the CPU spends beyond
     // recording, which is where a GPU-bound frame shows up.

@@ -1169,6 +1169,9 @@ uint16_t nui_pad_buttons_through_hold() {
     return buttons;
 }
 
+bool host_key_down(int key) { return input().key_down(key); }
+bool host_share_down() { return input().share_down(); }
+
 GamepadState nui_gamepad() {
     const uint32_t user = relay_pad();
     return (user ? input().controller(user) : input().current(0)).value_or(GamepadState{});

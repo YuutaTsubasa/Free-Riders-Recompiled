@@ -60,6 +60,7 @@
 #include "mod_loader.h"
 #include "game_language.h"
 #include "input_bindings.h"
+#include "screenshot.h"
 #include "pad_devices.h"
 #include "launcher_sound.h"
 #include "live_connect.h"
@@ -177,6 +178,8 @@ enum Text {
     SmoothMotion, SmoothMotionHint,
     AnisotropyLabel, AnisotropyHint, QualityOff, ShadowScaleLabel, ShadowScaleHint, ShadowFollow,
     MotionBlurLabel, MotionBlurHint,
+    SectionScreenshots, ScreenshotsHint, ScreenshotKey, ScreenshotKeyHint, ScreenshotKeyTaken, ScreenshotPad,
+    ScreenshotPadHint, ScreenshotFormat, ScreenshotFormatHint, ScreenshotFolder, ScreenshotFolderHint,
     TextCount
 };
 
@@ -698,6 +701,22 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"Motion blur", "動態模糊"},
     {"The streaks around the edges of the screen at high speed. Turn it off for a clearer picture.",
      "高速時畫面周圍出現的放射狀模糊。關閉後畫面比較清楚。"},
+    {"Screenshots", "截圖"},
+    {"Saves the game's picture at its Render Size, without the touch controls, the frame-rate counter or "
+     "notifications drawn over it. Taking one doesn't slow the game down.",
+     "以渲染尺寸儲存遊戲畫面，不含觸控按鈕、幀率顯示和疊在上面的通知。截圖不會讓遊戲變慢。"},
+    {"Screenshot key", "截圖按鍵"},
+    {"Press it during the game to save a screenshot.", "在遊戲中按下就會存一張截圖。"},
+    {"That key is already used by a player's controls.", "這個鍵已經是玩家的操作按鍵。"},
+    {"Controller's Share button", "手把的分享鍵"},
+    {"An Xbox Series controller's Share button, a Switch controller's Capture button or a PlayStation 5 "
+     "controller's microphone button also takes one. On Steam Deck, Steam's own screenshot (STEAM + R1) works too.",
+     "Xbox Series 手把的分享鍵、Switch 手把的擷取鍵或 PlayStation 5 手把的麥克風鍵也能截圖。在 Steam Deck 上，Steam 自己的截圖（STEAM + R1）也可以用。"},
+    {"Screenshot format", "截圖格式"},
+    {"PNG keeps every pixel exactly; JPEG files are smaller.", "PNG 完整保留每個像素；JPEG 檔案比較小。"},
+    {"Screenshot folder", "截圖資料夾"},
+    {"Where screenshots are saved. Empty uses Free Riders Recompiled in your Pictures folder.",
+     "截圖存放的位置。留空會存到「圖片」資料夾裡的 Free Riders Recompiled。"},
 }};
 
 int language = 0;
@@ -3479,8 +3498,116 @@ struct Launcher {
                 ::play(sfr::UiSound::confirm);
             }
         }
+#if !defined(__ANDROID__) && !defined(SFR_IOS)
+        screenshot_settings();
+#endif
         write_bindings();
     }
+
+#if !defined(__ANDROID__) && !defined(SFR_IOS)
+    // Screenshots (screenshot.h; knuckleslee's, PR #467): the key, the pad's
+    // Share button where the game reads it, the format and the folder. A
+    // key a player's controls use is refused: the game would see both.
+    static constexpr int capturing_screenshot_key = 1000;
+    std::chrono::steady_clock::time_point screenshot_key_refused{};
+    void screenshot_settings() {
+        settings_section(SectionScreenshots);
+        ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
+        ImGui::PushTextWrapPos(content_width);
+        ImGui::TextUnformatted(wrapped(tr(ScreenshotsHint), room_to(content_width)).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(0, 4 * scale));
+        const float button_width = 200 * scale;
+        const bool waiting = capturing == capturing_screenshot_key;
+        const bool refused = std::chrono::steady_clock::now() - screenshot_key_refused < std::chrono::seconds(3) ||
+                             sfr::screenshot_key_taken(settings);
+        setting_row(tr(ScreenshotKey), tr(refused ? ScreenshotKeyTaken : ScreenshotKeyHint), button_width, scale, [&] {
+            char id[96];
+            std::snprintf(id, sizeof id, "%s##screenshot_key",
+                          waiting ? tr(PressKey)
+                                  : settings.screenshot_key ? sfr::key_name(settings.screenshot_key).c_str() : tr(Unbound));
+            if (ImGui::Button(id, ImVec2(button_width, 0))) capturing = waiting ? -1 : capturing_screenshot_key;
+            focus_glow(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetStyle().FrameRounding,
+                       focus_amount(ImGui::IsItemFocused() && nav_visible()), scale);
+        });
+        if (settings.screenshot_key && small_button(tr(Clear), scale)) {
+            settings.screenshot_key = 0;
+            capturing = -1;
+        }
+        ImGui::Dummy(ImVec2(0, 6 * scale));
+        if (capture_frame && waiting)
+            if (const int key = captured_key()) {
+                bool used = false;
+                for (const auto& player : bindings)
+                    for (size_t action = 0; action < sfr::input_action_count; ++action)
+                        used |= player[sfr::InputAction(action)] == key;
+                if (used) {
+                    screenshot_key_refused = std::chrono::steady_clock::now();
+                    ::play(sfr::UiSound::error);
+                } else {
+                    settings.screenshot_key = key;
+                    ::play(sfr::UiSound::confirm);
+                }
+                capturing = -1;
+            }
+#ifndef _WIN32
+        // Windows reads pads through XInput, which has no Share button (the
+        // Game Bar takes it); elsewhere SDL reads it.
+        const float switch_width = ImGui::GetFrameHeight() * 1.9f;
+        setting_row(tr(ScreenshotPad), tr(ScreenshotPadHint), switch_width, scale,
+                    [&] { toggle("##screenshot_pad", &settings.screenshot_pad); });
+#endif
+        setting_row(tr(ScreenshotFormat), tr(ScreenshotFormatHint), button_width, scale, [&] {
+            ImGui::SetNextItemWidth(button_width);
+            const bool is_jpeg = settings.screenshot_format == "jpeg";
+            if (ImGui::BeginCombo("##screenshot_format", is_jpeg ? "JPEG" : "PNG")) {
+                for (const char* name : {"png", "jpeg"}) {
+                    const bool chosen = settings.screenshot_format == name;
+                    if (ImGui::Selectable(std::string_view(name) == "png" ? "PNG" : "JPEG", chosen)) {
+                        settings.screenshot_format = name;
+                        ::play(sfr::UiSound::confirm);
+                    }
+                    if (chosen) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+        });
+        ImGui::Dummy(ImVec2(0, 6 * scale));
+        ImGui::PushID("screenshot_directory");
+        ImGui::PushFont(fonts.heading);
+        ImGui::TextUnformatted(tr(ScreenshotFolder));
+        ImGui::PopFont();
+        ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
+        ImGui::TextWrapped("%s", wrapped(tr(ScreenshotFolderHint), room()).c_str());
+        ImGui::PopStyleColor();
+        const std::string fallback = sfr::screenshot::default_directory();
+        const fs::path shots = settings.screenshot_directory.empty()
+            ? fs::path(std::u8string(fallback.begin(), fallback.end()))
+            : settings.screenshot_directory.is_absolute() ? settings.screenshot_directory
+                                                          : (directory / settings.screenshot_directory).lexically_normal();
+        const float browse_width = ImGui::CalcTextSize(tr(Browse)).x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SetNextItemWidth(content_width - browse_width - ImGui::GetStyle().ItemSpacing.x);
+        char buffer[1024]{};
+        utf8(settings.screenshot_directory).copy(buffer, sizeof buffer - 1);
+        if (ImGui::InputTextWithHint("##path", fallback.c_str(), buffer, sizeof buffer))
+            settings.screenshot_directory = fs::path(std::u8string(buffer, buffer + std::strlen(buffer)));
+        focus_glow(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetStyle().FrameRounding,
+                   focus_amount(ImGui::IsItemFocused() && nav_visible()), scale);
+        ImGui::SameLine();
+        if (small_button(tr(Browse), scale))
+            if (auto chosen = sfr::launcher::pick_path(shots, true)) settings.screenshot_directory = *chosen;
+        if (small_button(tr(SaveDefault), scale)) settings.screenshot_directory.clear();
+        ImGui::SameLine();
+        if (small_button(tr(SaveOpen), scale) && !shots.empty()) {
+            std::error_code error;
+            fs::create_directories(shots, error);
+            sfr::launcher::open_url(utf8(shots).c_str());
+        }
+        ImGui::Dummy(ImVec2(0, 10 * scale));
+        ImGui::PopID();
+    }
+#endif
 
     // ------------------------------------------------ mods (mod_loader.h)
     sfr::ModList mod_list;

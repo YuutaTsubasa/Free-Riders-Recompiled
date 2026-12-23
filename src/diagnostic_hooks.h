@@ -375,6 +375,10 @@ struct GamepadState;
 // Kinect emulation (nui_hooks.cpp): user 0's pad drives the skeleton, and a
 // host thread signals the title's next-frame event at 30 Hz.
 GamepadState nui_gamepad();
+// A key (Windows virtual-key number) held in the focused game window, and
+// the first pad's Share / Capture button (NativeInput::share_down).
+bool host_key_down(int key);
+bool host_share_down();
 // Controller `user` (0 is the first player's, keyboard included), or none.
 std::optional<GamepadState> nui_pad(uint32_t user);
 // The buttons held on any host pad, read through the input hold (the
