@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #include "plume_d3d11.h"
 #include "plume_d3d12.h"
+#include "d3d12_pipeline_library.h"
 #endif
 #include "plume_render_interface.h"
 #include "shader_set_use.h"
@@ -223,6 +224,18 @@ struct NativeGraphics::Impl {
     std::unique_ptr<plume::RenderCommandList> idle_list;
     std::unique_ptr<plume::RenderCommandFence> idle_signal;
     std::unique_ptr<NativePipelineCache> pipeline_cache;
+#ifdef _WIN32
+    // D3D12: the pipeline library Plume makes every graphics pipeline
+    // through (d3d12_pipeline_library.h). Written and taken off the device
+    // before the device goes.
+    struct LibraryHook {
+        plume::D3D12Device* device = nullptr;
+        std::unique_ptr<D3D12PipelineLibrary> library;
+        ~LibraryHook() {
+            if (device) device->createGraphicsPipelineState = nullptr;
+        }
+    } library_hook;
+#endif
     bool bounded_descriptors = false;
     BoundedLengths bounded_lengths;
     bool bounded_constant_indices = false;
@@ -670,7 +683,51 @@ void NativeGraphics::initialize() {
             std::cerr << std::string("NATIVE_PIPELINE_CACHE initialization_failed=") + e.what() + '\n';
         }
     }
+#ifdef _WIN32
+    // SFR_D3D12_PIPELINE_LIBRARY=0 (or SFR_PIPELINE_CACHE=0) makes every
+    // pipeline with the driver alone, as before.
+    const char* library_setting = std::getenv("SFR_D3D12_PIPELINE_LIBRARY");
+    if (backend == GraphicsBackend::d3d12 && (!cache || std::strcmp(cache, "0") != 0) &&
+        (!library_setting || std::strcmp(library_setting, "0") != 0)) {
+        auto* const d3d12_device = static_cast<plume::D3D12Device*>(implementation->device.get());
+        auto library = std::make_unique<D3D12PipelineLibrary>(d3d12_device->d3d, d3d12_device->adapter,
+                                                              d3d12_pipeline_library_path());
+        if (library->active()) {
+            auto* const raw = library.get();
+            d3d12_device->createGraphicsPipelineState =
+                [raw](const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, ID3D12PipelineState** pipeline) {
+                    return raw->create(desc, pipeline);
+                };
+            implementation->library_hook.device = d3d12_device;
+            implementation->library_hook.library = std::move(library);
+        }
+    }
+#endif
     impl_ = std::move(implementation);
+}
+
+std::filesystem::path d3d12_pipeline_library_path() {
+    const auto setting = [](const char* key) -> std::filesystem::path {
+        const char* value = std::getenv(key);
+        return value && *value ? std::filesystem::path(reinterpret_cast<const char8_t*>(value)) : std::filesystem::path();
+    };
+    if (auto path = setting("SFR_D3D12_PIPELINE_LIBRARY_PATH"); !path.empty()) return path;
+    // Beside the pipeline cache: the folder SFR_PIPELINE_CACHE_PATH names, or pipeline-cache/.
+    if (auto cache = setting("SFR_PIPELINE_CACHE_PATH"); !cache.empty()) return cache.parent_path() / "d3d12.psolib";
+    return std::filesystem::path("pipeline-cache") / "d3d12.psolib";
+}
+
+void NativeGraphics::save_pipeline_library() {
+#ifdef _WIN32
+    if (impl_ && impl_->library_hook.library) impl_->library_hook.library->save();
+#endif
+}
+
+std::string NativeGraphics::pipeline_library_report() const {
+#ifdef _WIN32
+    if (impl_ && impl_->library_hook.library) return impl_->library_hook.library->report();
+#endif
+    return {};
 }
 
 bool NativeGraphics::bounded_descriptors() const noexcept {

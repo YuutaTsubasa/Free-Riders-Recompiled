@@ -369,6 +369,66 @@ void run() {
         require(cancelled && presentation.close_requested(), "startup preparation responds to queued close");
         require(renderer.take_pipeline_work().created == 0, "cancelled startup creates no gameplay pipeline");
     }
+    // D3D12's pipeline library (d3d12_pipeline_library.h): a new device
+    // loads what an earlier one stored, every variant from the library and
+    // none from the driver, and the pixels are the same; a damaged file is
+    // discarded and the driver makes them again.
+    if (graphics.backend() == sfr::GraphicsBackend::d3d12) {
+        std::vector<sfr::PipelineRecipe> variants;
+        for (uint32_t mask = 1; mask <= 0xF; ++mask) {
+            auto variant = known;
+            variant.state.write_mask = mask;
+            variants.push_back(variant);
+        }
+        const auto many = directory / "library.manifest";
+        require(sfr::save_pipeline_manifest_file(many, variants, backend), "library recipes saved");
+        const auto library = directory / "library" / "d3d12.psolib";
+        environment("SFR_D3D12_PIPELINE_LIBRARY_PATH", library.string());
+        environment("SFR_PIPELINE_MANIFEST", many.string());
+        environment("SFR_PIPELINE_PREWARM_LANES", "4");
+        const auto counter = [](const std::string& report, const std::string& key) {
+            const auto at = report.find(key + "=");
+            require(at != std::string::npos, "the library report names every counter");
+            return report.substr(at + key.size() + 1, report.find(' ', at) - at - key.size() - 1);
+        };
+        const auto prepare = [&](const char* local, const char* state, const char* hits, const char* misses) {
+            environment("SFR_PIPELINE_MANIFEST_LOCAL", (directory / local).string());
+            sfr::NativeGraphics fresh;
+            fresh.initialize();
+            sfr::NativePresentation presentation(fresh, 16, 16);
+            sfr::NativeRenderer renderer(fresh, presentation);
+            renderer.prepare_pipelines();
+            const auto report = fresh.pipeline_library_report();
+            require(counter(report, "library") == state, "the library opens in the expected state");
+            require(counter(report, "library_hits") == hits, "the expected pipelines come from the library");
+            require(counter(report, "library_misses") == misses, "the expected pipelines come from the driver");
+            require(counter(report, "library_store_failures") == "0", "every pipeline the driver made is stored");
+            const auto vertex = live_shader(fresh, *vertex_entry), pixel = live_shader(fresh, *pixel_entry);
+            sfr::NativeDraw draw;
+            draw.vertex_count = 3; draw.vertex_shader = vertex.get(); draw.pixel_shader = pixel.get();
+            draw.vertex_entry = vertex_entry; draw.pixel_entry = pixel_entry;
+            draw.write_mask = 0xF;
+            clear(presentation);
+            renderer.draw(draw);
+            require(renderer.take_pipeline_work().created == 0, "a library pipeline is reused by its draw");
+            require(presentation.readback_color() == prepared_pixels, "a library pipeline draws the same pixels");
+        };
+        require(!fs::exists(library), "the library starts absent");
+        prepare("library-1.manifest", "new", "0", "15");
+        require(fs::exists(library), "the library is written after the preparation");
+        prepare("library-2.manifest", "loaded", "15", "0");
+        {
+            std::fstream file(library, std::ios::binary | std::ios::in | std::ios::out);
+            file.seekg(20);  // inside the identity
+            const int byte = file.get();
+            file.seekp(20);
+            file.put(char(byte ^ 0xff));
+        }
+        prepare("library-3.manifest", "new", "0", "15");
+        prepare("library-4.manifest", "loaded", "15", "0");
+        environment("SFR_D3D12_PIPELINE_LIBRARY_PATH", "");
+        environment("SFR_PIPELINE_PREWARM_LANES", "");
+    }
 #endif
 }
 }

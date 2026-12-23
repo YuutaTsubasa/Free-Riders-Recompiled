@@ -1,0 +1,38 @@
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -3174,7 +3174,12 @@
+ 
+         psoDesc.InputLayout = { inputElements.data(), UINT(inputElements.size()) };
+ 
+-        device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        if (device->createGraphicsPipelineState) {
++            device->createGraphicsPipelineState(psoDesc, &d3d);
++        }
++        else {
++            device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
++        }
+     }
+ 
+     D3D12GraphicsPipeline::~D3D12GraphicsPipeline() {
+--- a/plume_d3d12.h
++++ b/plume_d3d12.h
+@@ -9,6 +9,7 @@
+ 
+ #include "plume_render_interface.h"
+ 
++#include <functional>
+ #include <map>
+ #include <mutex>
+ #include <unordered_map>
+@@ -449,6 +450,11 @@
+         RenderDeviceDescription description;
+         uint64_t timestampFrequency = 1;
+         bool gpuUploadHeapFallback = false;
++        // Optional: makes every graphics pipeline state in place of
++        // CreateGraphicsPipelineState (for an application's
++        // ID3D12PipelineLibrary). Called from any thread; set it before
++        // creating pipelines.
++        std::function<HRESULT(const D3D12_GRAPHICS_PIPELINE_STATE_DESC &, ID3D12PipelineState **)> createGraphicsPipelineState;
+ 
+         D3D12Device(D3D12Interface *renderInterface, const std::string &preferredDeviceName);
+         ~D3D12Device() override;
