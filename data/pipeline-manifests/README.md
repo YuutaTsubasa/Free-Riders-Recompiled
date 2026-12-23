@@ -75,7 +75,7 @@ prepared. The runs used Sonic on the default board, Tails on the bike and the
 Avatar on the default board. D3D12 grew from 465 to 661 recipes (four cups)
 and Vulkan from 455 to 643 (five cups); `pipelines-d3d11.manifest` was made
 again from the Vulkan list (643). Every earlier recipe kept its place. With the
-old lists, every course after the first created 9 to 38 pipelines on a cold
+old lists, most courses after the first created 9 to 38 pipelines on a cold
 start. With the new ones, a cold start of the Standard Cup's first four
 courses created none, also with a character and gear the Standard Cup was not
 recorded with (Tails on the bike). Not recorded this time: skates and the other
