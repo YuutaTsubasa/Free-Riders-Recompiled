@@ -160,6 +160,16 @@ struct LauncherSettings {
     // Xbox 360 Kinect start at 8 mm, a Kinect v2 (steadier) starts off.
     uint32_t menu_steady_radius = 8;     // webcam, Kinect (Xbox 360)
     uint32_t menu_steady_radius_v2 = 0;  // Kinect v2
+    // The menu cursor under a mouse or finger (menu_cursor.h; knuckleslee's
+    // CORE_MOUSE_SMOOTHING, PR #467): -1 (the default) the game's own easing,
+    // as before; 0..100 the cursor at the pointer, its drawn orb eased after
+    // it by that much (0 none). SFR_MOUSE_CURSOR_SMOOTHING.
+    int32_t mouse_cursor_smoothing = -1;
+    // The same under a body, webcam or Kinect (his CORE_KINECT_SMOOTHING and
+    // CORE_KINECT_FILTER in one): -1 the game's own cursor; 0..100 the
+    // cursor at the point the game takes from the hand's joints, eased by
+    // that much. SFR_BODY_CURSOR_SMOOTHING.
+    int32_t body_cursor_smoothing = -1;
     // How a Kinect v2's depth becomes the v1's (SFR_KINECT_V2_DEPTH_VIEW):
     // "ideal" (Recompiled, the launcher's default: a virtual level v1 that
     // follows the players), "fit" (Simulated, the v2's whole view fitted into

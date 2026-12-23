@@ -748,6 +748,35 @@ void menu_steady_settings() {
                 "an out-of-range circle keeps the default");
 }
 
+void menu_cursor_settings() {
+    const sfr::LauncherSettings defaults;
+    require(defaults.mouse_cursor_smoothing == -1 && defaults.body_cursor_smoothing == -1 &&
+                value_of(defaults, "SFR_MOUSE_CURSOR_SMOOTHING").empty() && value_of(defaults, "SFR_BODY_CURSOR_SMOOTHING").empty() &&
+                sfr::format_launcher_settings(defaults).find("mouse_cursor_smoothing=game\n") != std::string::npos &&
+                sfr::format_launcher_settings(defaults).find("body_cursor_smoothing=game\n") != std::string::npos,
+            "the menu cursor starts as the game's own, for the mouse and for a body");
+    const auto mouse = sfr::parse_launcher_settings("mouse_cursor_smoothing=20\n");
+    require(mouse.mouse_cursor_smoothing == 20 && value_of(mouse, "SFR_MOUSE_CURSOR_SMOOTHING") == "20" &&
+                sfr::format_launcher_settings(mouse).find("mouse_cursor_smoothing=20\n") != std::string::npos,
+            "a chosen mouse smoothing survives a save and reaches the game");
+    require(sfr::parse_launcher_settings("mouse_cursor_smoothing=0\n").mouse_cursor_smoothing == 0 &&
+                value_of(sfr::parse_launcher_settings("mouse_cursor_smoothing=0\n"), "SFR_MOUSE_CURSOR_SMOOTHING") == "0",
+            "0 is the cursor at the pointer");
+    for (const char* bad : {"101", "-1", "soft"})
+        require(sfr::parse_launcher_settings(std::string("mouse_cursor_smoothing=") + bad + "\n").mouse_cursor_smoothing == -1,
+                "an out-of-range mouse smoothing keeps the game's own");
+    require(sfr::parse_launcher_settings("mouse_cursor_smoothing=30\nmouse_cursor_smoothing=game\n").mouse_cursor_smoothing == -1,
+            "game goes back to the game's own");
+    const auto body = sfr::parse_launcher_settings("camera=kinect\nbody_cursor_smoothing=40\n");
+    require(body.body_cursor_smoothing == 40 && value_of(body, "SFR_BODY_CURSOR_SMOOTHING") == "40" &&
+                sfr::format_launcher_settings(body).find("body_cursor_smoothing=40\n") != std::string::npos,
+            "a body's cursor smoothing survives a save and reaches the game with a camera");
+    require(value_of(sfr::parse_launcher_settings("camera=off\nbody_cursor_smoothing=40\n"), "SFR_BODY_CURSOR_SMOOTHING").empty(),
+            "no camera, no body cursor");
+    require(sfr::parse_launcher_settings("body_cursor_smoothing=101\n").body_cursor_smoothing == -1,
+            "an out-of-range body smoothing keeps the game's own");
+}
+
 void kinect_v2_view_settings() {
     const sfr::LauncherSettings defaults;
     require(defaults.kinect_v2_view == "ideal" && value_of(defaults, "SFR_KINECT_V2_DEPTH_VIEW").empty(),
@@ -1195,6 +1224,7 @@ int main() {
         camera_debug_settings();
         motion_trace_settings();
         menu_steady_settings();
+        menu_cursor_settings();
         kinect_v2_view_settings();
         save_directory_settings();
         title_stats_settings();
