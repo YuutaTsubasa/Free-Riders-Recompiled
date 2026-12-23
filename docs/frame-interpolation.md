@@ -514,14 +514,17 @@ composition clock's rate (`PacingDriver::composition` and `flip_lag`, in
 - **Here it is off** (`SFR_INTERP_FLIP_PENDING=1` turns it on). Step 8
   presents with sync interval 0 and no tearing: at each refresh the newest
   finished image is shown, so a late flip does not keep the next ones late.
-  Measured below, the hold only made images late and dropped them.
+  Measured below, the hold made Presents late and dropped images.
 - **Only with direct flips.** A window here is composed most of the time:
-  its statistics succeed but move about once a second. His check, ported as
-  it was, then held every Present for 2.5 refreshes (images a frame fell
-  from 2.35 to 0.92). The hold, and `composition`'s `direct`, now need the
-  statistics to follow the Presents: in each half second, at least 3 in 4
-  of them seen flipping. After the window was moved and resized during a
-  race it sometimes flipped directly (independent flip), on main as well.
+  its statistics succeed, but move a few times a second and jump several
+  Presents at a time, a refresh or two late. His check, ported as it was,
+  then held every Present for 2.5 refreshes (images a frame fell from 2.35
+  to 0.92). The hold, and `composition`'s `direct`, now need at least 1 in
+  4 Presents in each half second seen flipping on its own (the count one up
+  since the last look): 40% or more of them when the window flipped
+  directly, 6% at most composed. After the window was moved and resized
+  during a race it sometimes flipped directly (independent flip), on main
+  as well.
 - **The flips and the composition clock** are looked at on every flush of
   the present thread (at most once a millisecond): each flip says how many
   refreshes after its target the image was shown, and a run of 30 at the
@@ -530,49 +533,55 @@ composition clock's rate (`PacingDriver::composition` and `flip_lag`, in
   mode's refresh, the images leave at its rate (he saw 60 Hz under a 144 Hz
   mode), until the mode's refreshes are seen again. The reported mode now
   reaches the pacer only when it changes (his `pace_poll`), so it does not
-  undo that every frame. On this desktop the composition clock ran at the
-  mode's 144 Hz, so nothing switched.
+  undo that every frame; the rate the two threads set is behind a mutex.
+  On this desktop the composition clock ran at the mode's 144 Hz, so
+  nothing switched.
 - The report gains `flip_lag=`, `flip_held=` (images that waited) and
   `direct=`/`composed=` (half seconds of each). Vulkan is unchanged: its
   swap chain has no such statistics.
 
-Measured (2026-12-23, `tailsmachine`: RTX 4090, D3D12, the 1280x720 window
-on the 144 Hz display, Dolphin Resort, 3000 race frames a run, warm caches;
-sums over the race's 5 s logs, split by how the window flipped in each).
-"Disturbed" moved the window 60 px and back every 2 s and made it 80 px wider and back
-every 10 s, from the race's first 5 s on; the window then sometimes
-flipped directly, on main too (5 of 12 disturbed runs, and one calm run).
-Main has no `direct=` field: its windows with 200 flips or more are counted
-as direct.
+Measured (2026-12-23 and 24, `tailsmachine`: RTX 4090, D3D12, the 1280x720
+window on the 144 Hz display, Dolphin Resort, 3000 race frames a run, warm
+caches; sums over the race's 5 s logs). "Disturbed" moved the window 60 px
+and back every 2 s and made it 80 px wider and back every 10 s, from the
+race's first 5 s on. A 5 s log counts as direct when flips seen one
+Present after another (`gap1` to `gap3`) are at least a quarter of the
+images shown, for every build alike. Repeated refreshes: of the refreshes
+between such flips, those that showed the image before again. A few runs on
+both builds had a GPU dip from outside the game for some seconds
+(`skip_budget` in the hundreds).
 
-| Runs | Windows (5 s) | Flips | Images a frame | Dropped | Slots passed | Late calls | Present calls apart p50 / p90 / max | Repeated refreshes | Race speed (skipped frames) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| calm, main (3 runs) | 30 composed | 801 | 2.345 | 0 | 184 | 0.9% | 6.94 / 7.20 / 59.5 ms | - | 1 (14), 1 (14), 1 (13) |
-| calm, branch (hold off) (2 runs) | 16 composed | 908 | 2.341 | 0 | 88 | 1.2% | 6.95 / 7.24 / 27.7 ms | - | 1 (10), 0.999 (10) |
-| calm, branch (hold off) (2 runs) | 4 direct | 699 | 2.307 | 0 | 75 | 1.0% | 6.95 / 7.41 / 54.6 ms | - | 1 (10), 0.999 (10) |
-| calm, hold on (2 runs) | 20 composed | 156 | 2.336 | 0 | 151 | 1.2% | 6.95 / 7.16 / 58.5 ms | - | 1 (13), 1 (15) |
-| disturbed, main (3 runs) | 23 composed | 242 | 2.323 | 4 | 310 | 1.5% | 6.95 / 7.25 / 68.9 ms | - | 1 (14), 0.999 (9), 1 (12) |
-| disturbed, main (3 runs) | 7 direct | 4425 | 2.362 | 0 | 6 | 0.5% | 6.94 / 7.03 / 21.3 ms | 4.1% | 1 (14), 0.999 (9), 1 (12) |
-| disturbed, branch (hold off) (4 runs) | 31 composed | 659 | 2.329 | 13 | 302 | 1.1% | 6.95 / 7.12 / 48.6 ms | - | 0.996 (7), 1 (13), 1 (11), 0.998 (9) |
-| disturbed, branch (hold off) (4 runs) | 9 direct | 1899 | 2.306 | 4 | 86 | 1.0% | 6.96 / 7.25 / 55.5 ms | - | 0.996 (7), 1 (13), 1 (11), 0.998 (9) |
-| disturbed, hold on (5 runs) | 32 composed | 943 | 2.289 | 311 | 685 | 1.7% | 6.95 / 7.19 / 57.0 ms | - | 1 (10), 1 (10), 0.999 (8), 0.999 (13), 1 (14) |
-| disturbed, hold on (5 runs) | 18 direct | 9267 | 2.035 | 1490 | 1639 | 30.3% | 6.95 / 7.53 / 37.3 ms | 6.7% | 1 (10), 1 (10), 0.999 (8), 0.999 (13), 1 (14) |
-| his check as ported (no direct test), calm (1 run) | 10 composed | 17 | 0.918 | 4137 | 4315 | 78.7% | 17.88 / 18.67 / 50.0 ms | - | 0.996 (14) |
+| Runs | Windows (5 s) | Flips | Images a frame | Dropped | Slots passed | Late calls | Present calls apart p50 / p90 / max | Flip late p50 (refreshes) | Repeated refreshes | Race speed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| calm, main (3 runs) | 30 composed | 801 | 2.345 | 0 | 184 | 0.9% | 6.94 / 7.20 / 59.5 ms | 1.65 | - | 1, 1, 1 |
+| calm, branch (hold off) (2 runs) | 20 composed | 1607 | 2.334 | 0 | 163 | 1.2% | 6.95 / 7.24 / 54.6 ms | 1.55 | - | 1, 0.999 |
+| calm, hold on (2 runs) | 20 composed | 156 | 2.336 | 0 | 151 | 1.2% | 6.95 / 7.16 / 58.5 ms | - | - | 1, 1 |
+| disturbed, main (6 runs) | 39 composed | 2842 | 2.316 | 13 | 556 | 1.2% | 6.95 / 7.22 / 68.9 ms | 1.50 | - | 1, 0.999, 1, 1, 0.998, 0.999 |
+| disturbed, main (6 runs) | 21 direct | 11747 | 2.285 | 6 | 241 | 0.9% | 6.95 / 7.15 / 34.8 ms | 0.04 | 12.2% | 1, 0.999, 1, 1, 0.998, 0.999 |
+| disturbed, branch (hold off) (9 runs) | 55 composed | 5114 | 2.308 | 22 | 828 | 1.2% | 6.95 / 7.19 / 76.2 ms | 1.54 | 8.7% | 0.996, 1, 1, 0.998, 0.995, 0.996, 0.999, 1, 0.999 |
+| disturbed, branch (hold off) (9 runs) | 35 direct | 18582 | 2.276 | 20 | 337 | 1.2% | 6.95 / 7.20 / 34.8 ms | -0.08 | 18.7% | 0.996, 1, 1, 0.998, 0.995, 0.996, 0.999, 1, 0.999 |
+| disturbed, hold on (5 runs) | 36 composed | 1327 | 2.197 | 1393 | 1774 | 3.4% | 6.95 / 7.21 / 57.0 ms | 1.61 | - | 1, 1, 0.999, 0.999, 1 |
+| disturbed, hold on (5 runs) | 14 direct | 8883 | 2.200 | 408 | 550 | 31.3% | 6.95 / 7.48 / 37.3 ms | 0.10 | 6.7% | 1, 1, 0.999, 0.999, 1 |
+| his check as ported (no direct test), calm (1 run) | 10 composed | 17 | 0.918 | 4137 | 4315 | 78.7% | 17.88 / 18.67 / 50.0 ms | - | - | 0.996 |
 
-- **The hold only hurt.** Where the window flipped directly, it held most
-  images for a moment (the statistics show a flip a little after its
-  refresh, and the next Present is due 0.5 ms after it): 30% of the calls
-  came late, 1490 images were dropped, 2.04 images a frame against 2.36 on
-  main. A composed window that flipped directly for a few half seconds
-  dropped images too.
-- **Without it**, on main, the windows that flipped directly showed a new
-  image on 96% of refreshes and dropped none: with sync interval 0 a late
-  image does not keep the next ones late. The branch with the hold off is
-  main's pacing plus the looks at the clock (0.5 us a call for DWM's): its
-  numbers are within the spread of main's runs (calm 2.341 and 2.345 images
-  a frame; in the two runs with direct windows 2.31, against main's 2.36
-  in its one).
-- Race speed and skipped frames are the same in every group.
+- **The hold did not pay.** Where the window flipped directly it waited
+  for flips that had happened but were not in the statistics yet (they
+  show a flip a little after its refresh, and the next Present is due
+  0.5 ms after it): 31% of the calls came late and 408 images were
+  dropped, 2.20 images a frame against 2.29 on main. It did line the
+  Presents up with the flips (fewer repeated refreshes, 3% and 11% in its
+  two direct runs), but in composed logs, where statistics moved in jumps
+  of a few, it held images too and 1393 were dropped.
+- **Without it** a late image does not keep the next ones late (sync
+  interval 0). The branch with the hold off is main's pacing plus the
+  looks at the flips and the clock (0.5 us a call for DWM's): images a
+  frame, dropped and late calls are those of main, composed and direct.
+  Repeated refreshes in direct logs spread widely on both (main 4%, 15%
+  and 22% in its three runs that flipped directly; the branch 10% to 22%
+  in five), with a higher median on the branch (22% against 15%): both
+  had stretches with the flips a third of a refresh before their targets,
+  where Presents shared a refresh.
+- Race speed is the same in every group.
 
 ## What remains
 
