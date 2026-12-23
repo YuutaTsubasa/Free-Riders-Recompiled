@@ -858,6 +858,14 @@ endif()
 add_executable(sfr_image_decode_test tests/image_decode_test.cpp src/image_decode.cpp)
 target_include_directories(sfr_image_decode_test PRIVATE src)
 add_test(NAME image_decode COMMAND sfr_image_decode_test)
+# Screenshots (knuckleslee's async screenshots, PR #467): the PNG and JPEG
+# writers, read back by the decoder, and the file names and framing.
+add_executable(sfr_screenshot_test tests/screenshot_test.cpp src/screenshot.cpp src/image_encode.cpp src/image_decode.cpp)
+target_include_directories(sfr_screenshot_test PRIVATE src)
+if(WIN32)
+    target_link_libraries(sfr_screenshot_test PRIVATE shell32)
+endif()
+add_test(NAME screenshot COMMAND sfr_screenshot_test)
 
 add_executable(sfr_gltf_model_test tests/gltf_model_test.cpp src/gltf_model.cpp src/image_decode.cpp)
 target_include_directories(sfr_gltf_model_test PRIVATE src)
@@ -958,7 +966,7 @@ add_test(NAME live_client COMMAND sfr_live_client_test)
 add_executable(sfr_game_program_choice_test tests/game_program_choice_test.cpp src/game_program_choice.cpp)
 target_include_directories(sfr_game_program_choice_test PRIVATE src)
 add_test(NAME game_program_choice COMMAND sfr_game_program_choice_test)
-add_executable(sfr_launcher_settings_test tests/launcher_settings_test.cpp src/launcher_settings.cpp)
+add_executable(sfr_launcher_settings_test tests/launcher_settings_test.cpp src/launcher_settings.cpp src/input_bindings.cpp)
 target_include_directories(sfr_launcher_settings_test PRIVATE src)
 add_test(NAME launcher_settings COMMAND sfr_launcher_settings_test)
 add_executable(sfr_aspect_settings_test tests/aspect_settings_test.cpp)
@@ -1111,7 +1119,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/imgui/imgui.cpp")
     set(SFR_IMGUI "${CMAKE_CURRENT_SOURCE_DIR}/tools/imgui")
     # The launcher lists the host cameras and controllers.
     set(SFR_LAUNCHER_SOURCES src/launcher_main.cpp src/launcher_settings.cpp src/mod_loader.cpp src/input_bindings.cpp src/control_prompts.cpp src/pad_devices.cpp src/pad_assignment.cpp src/launcher_sound.cpp src/launcher_art.cpp src/sony_gamepad.cpp
-        src/achievements.cpp src/achievement_progress.cpp src/image_decode.cpp
+        src/achievements.cpp src/achievement_progress.cpp src/image_decode.cpp src/screenshot.cpp src/image_encode.cpp
         ${SFR_CAMERA_CAPTURE} src/kinect_sensor.cpp ${SFR_KINECT_SENSOR} ${SFR_VOICE}
         src/kinect_preview.cpp src/kinect_preview_window.cpp src/kinect_preview_layout.cpp src/camera_preview_window.cpp src/camera_debug.cpp src/text_wrap.cpp src/touch_scroll.cpp
         src/live_connect.cpp src/game_program_choice.cpp src/update_check.cpp
@@ -1479,12 +1487,12 @@ if(WIN32 OR UNIX)
     sfr_embed_shader(src/shaders/depth_flip.hlsl pointMain gs_6_0 depth_flip_point_gs)
     sfr_embed_shader(src/shaders/depth_flip.hlsl lineMain gs_6_0 depth_flip_line_gs)
     sfr_embed_shader(src/shaders/depth_flip.hlsl triangleMain gs_6_0 depth_flip_triangle_gs)
-    add_library(sfr_native_presentation STATIC src/native_presentation.cpp src/pacing_probe.cpp src/title_stats.cpp src/touch_controls.cpp src/fps_readout.cpp src/gltf_model.cpp src/image_decode.cpp src/screen_overlay.cpp src/screen_overlay_renderer.cpp ${SFR_EMBEDDED_SHADER_HEADERS})
+    add_library(sfr_native_presentation STATIC src/native_presentation.cpp src/pacing_probe.cpp src/title_stats.cpp src/touch_controls.cpp src/fps_readout.cpp src/gltf_model.cpp src/image_decode.cpp src/screen_overlay.cpp src/screen_overlay_renderer.cpp src/screenshot.cpp src/image_encode.cpp ${SFR_EMBEDDED_SHADER_HEADERS})
     target_include_directories(sfr_native_presentation PRIVATE "${SFR_EMBEDDED_SHADERS}")
     target_link_libraries(sfr_native_presentation PUBLIC sfr_frame_interp)
     add_executable(sfr_native_presentation_test tests/native_presentation_test.cpp)
     if(WIN32)
-        target_link_libraries(sfr_native_presentation PUBLIC sfr_native_raster_state sfr_control_prompts PRIVATE user32)
+        target_link_libraries(sfr_native_presentation PUBLIC sfr_native_raster_state sfr_control_prompts PRIVATE user32 shell32)
         target_link_libraries(sfr_native_presentation_test PRIVATE sfr_native_presentation user32)
     else()
         target_link_libraries(sfr_native_presentation PUBLIC sfr_native_raster_state sfr_control_prompts PRIVATE SDL2::SDL2)

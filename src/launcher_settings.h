@@ -234,6 +234,17 @@ struct LauncherSettings {
     // Where the game keeps its saves (SFR_SAVE_DIRECTORY): empty is save/
     // beside the launcher; a relative path is from the launcher too.
     std::filesystem::path save_directory;
+    // Screenshots (screenshot.h; knuckleslee's, PR #467): the key that takes
+    // one (a Windows virtual-key number, input_bindings.h; 0 none), the
+    // pad's Share / Capture button where the game can read it (not Windows,
+    // where XInput has none), the folder (empty: Free Riders Recompiled in
+    // the user's Pictures; a relative path is from the launcher) and "png" or
+    // "jpeg". SFR_SCREENSHOT_KEY, _PAD, _DIR and _FORMAT. Not on phones,
+    // whose own screenshot is a button press away.
+    int32_t screenshot_key = 0x7B;  // F12
+    bool screenshot_pad = true;
+    std::filesystem::path screenshot_directory;
+    std::string screenshot_format = "png";
     // Online play through this project's own server (live_service.h): this
     // device hosts it (SFR_LIVE_HOST) or connects to online_server
     // (SFR_LIVE_SERVER, host[:port]); online_name is the gamertag shown

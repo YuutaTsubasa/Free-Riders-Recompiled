@@ -604,6 +604,14 @@ NativeInput NativeInput::sdl(std::function<void*()> focus_window, std::function<
         if (key == 0x1B && keys[SDL_SCANCODE_AC_BACK]) return true;
         return code != SDL_SCANCODE_UNKNOWN && keys[code] != 0;
     };
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    input.share_down_ = [pads, controllers] {
+        if (!controllers) return false;
+        std::lock_guard lock(pads->mutex);
+        SDL_GameController* controller = pads->get(0);
+        return controller && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_MISC1) != 0;
+    };
+#endif
     return input;
 }
 

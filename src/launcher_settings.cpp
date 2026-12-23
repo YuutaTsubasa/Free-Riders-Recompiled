@@ -4,6 +4,7 @@
 #include "aspect_settings.h"
 #include "test_options.h"
 #include "cpu_difficulty.h"
+#include "input_bindings.h"
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -230,6 +231,13 @@ LauncherSettings parse_launcher_settings(const std::string& text) {
         else if (key == "image_directory") settings.image_directory = utf8_path(value);
         else if (key == "asset_directory") settings.asset_directory = utf8_path(value);
         else if (key == "save_directory") settings.save_directory = utf8_path(value);
+        else if (key == "screenshot_key") {
+            const int chosen = key_from_name(value);
+            if (chosen || value == "none") settings.screenshot_key = chosen;
+        }
+        else if (key == "screenshot_pad") read_flag(value, settings.screenshot_pad);
+        else if (key == "screenshot_directory") settings.screenshot_directory = utf8_path(value);
+        else if (key == "screenshot_format" && (value == "png" || value == "jpeg")) settings.screenshot_format = value;
         else if (key == "online") read_flag(value, settings.online);
         else if (key == "online_host") read_flag(value, settings.online_host);
         else if (key == "online_server" && value.size() <= 127) settings.online_server = value;
@@ -343,7 +351,11 @@ std::string format_launcher_settings(const LauncherSettings& s) {
         << "voice_language=" << s.voice_language << '\n'
         << "image_directory=" << path_utf8(s.image_directory) << '\n'
         << "asset_directory=" << path_utf8(s.asset_directory) << '\n'
-        << "save_directory=" << path_utf8(s.save_directory) << '\n';
+        << "save_directory=" << path_utf8(s.save_directory) << '\n'
+        << "screenshot_key=" << key_name(s.screenshot_key) << '\n'
+        << "screenshot_pad=" << s.screenshot_pad << '\n'
+        << "screenshot_directory=" << path_utf8(s.screenshot_directory) << '\n'
+        << "screenshot_format=" << s.screenshot_format << '\n';
     // Test options away from Default only, in the table's order.
     for (const auto& option : test_options())
         if (const auto chosen = s.test_options.find(option.variable);
@@ -596,6 +608,18 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
         {"SFR_TOUCH_LAYOUT", touch_layout::format(s.touch_layout)},
         {"SFR_TILT", s.tilt ? "1" : "0"},
         {"SFR_TILT_LEAN", s.tilt_lean ? "1" : "0"},
+        // A phone's own screenshot is a button press away (and keeps the
+        // picture where the gallery finds it): none of the game's.
+        {"SFR_SCREENSHOT_KEY", "none"},
+        {"SFR_SCREENSHOT_PAD", "0"},
+#else
+        {"SFR_SCREENSHOT_KEY", key_name(s.screenshot_key)},
+        {"SFR_SCREENSHOT_PAD", s.screenshot_pad ? "1" : "0"},
+        {"SFR_SCREENSHOT_DIR", s.screenshot_directory.empty() ? std::string()
+                               : path_utf8(s.screenshot_directory.is_absolute() || directory.empty()
+                                               ? s.screenshot_directory
+                                               : (directory / s.screenshot_directory).lexically_normal())},
+        {"SFR_SCREENSHOT_FORMAT", s.screenshot_format},
 #endif
     };
     // Test options (test_options.h): only those chosen, and only where they

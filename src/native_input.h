@@ -88,6 +88,11 @@ public:
     // focus, whether or not the input is held and whatever it is bound to
     // (the achievements page's own keys, achievement_overlay.h).
     bool key_down(int key) const { return key_down_ && key_down_(key); }
+    // The first player's pad's Share / Capture button (SDL's misc button: an
+    // Xbox Series pad's Share, a Switch pad's Capture, a PlayStation 5 pad's
+    // microphone button), where the platform reads it: SDL builds only.
+    // XInput has none (Windows' own Game Bar takes the Share button).
+    bool share_down() const { return share_down_ && share_down_(); }
     // script_clock (optional) gives the SFR_INPUT_SCRIPT time in seconds,
     // negative before the script starts; by default time since creation.
     static NativeInput windows(std::function<void*()> focus_window, std::function<double()> script_clock = {});
@@ -113,6 +118,7 @@ private:
     std::function<GamepadState()> script_ = [] { return GamepadState{}; };
     std::function<GamepadState()> second_script_;
     std::function<bool(int)> key_down_;
+    std::function<bool()> share_down_;
     std::function<bool(uint32_t, uint16_t, uint16_t)> vibrate_ = [](uint32_t, uint16_t, uint16_t) { return false; };
     // Held only over last_ and packets_. Indirect because a NativeInput is
     // built by a factory and copied out of it, and a mutex is neither

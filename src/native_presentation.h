@@ -129,6 +129,22 @@ public:
     [[nodiscard]] std::string target_trace_name() const;
     // Tightly packed BGRA at render_width() x render_height().
     [[nodiscard]] std::vector<uint8_t> readback_color();
+    // A screenshot (screenshot.h) without waiting for the GPU: the next
+    // present copies its frame into a readback buffer in the frame's own
+    // list, and a few presents later, once that list is long done, `done`
+    // gets the pixels on a thread of its own (it may encode and write there).
+    // The touch controls, readouts and notices are drawn over the frame when
+    // it is shown, so they are not in it. A request made while one waits for
+    // its present replaces it.
+    struct CapturedFrame {
+        std::vector<uint8_t> bgra;  // tightly packed, rows from the top
+        uint32_t width = 0, height = 0;
+        // What of it the window shows (presented_area in render pixels, and
+        // presented_aspect): screenshot::shown_picture.
+        uint32_t area_width = 0, area_height = 0;
+        float shape = 0.0f;
+    };
+    void request_capture(std::function<void(CapturedFrame&&)> done);
     // Presents the framebuffer. When the frame only drew into the top-left
     // area (a title rendering at a back buffer smaller than the framebuffer),
     // that area is stretched to the window, as a console's scaler does; zero
