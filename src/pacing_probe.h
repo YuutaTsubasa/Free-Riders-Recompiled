@@ -100,6 +100,18 @@ public:
     // A flip the swap chain's statistics report: present count, when it
     // reached the screen and on which refresh.
     void flip(uint32_t count, double at, uint64_t refresh);
+    // His composition and flip_lag (pacing_driver.h): every look at the
+    // composition clock (direct: the swap chain's statistics are moving, so
+    // its images flip directly), and how many refreshes late a composed
+    // window shows every image.
+    void composition(double last, bool direct);
+    uint32_t flip_lag() const;
+    // A due Present held back because the one before it has not flipped yet
+    // (his pace_flip_pending): counted once per held image.
+    void flip_held();
+    // Whether the swap chain's statistics follow its Presents (direct
+    // flips), as last judged: for the report.
+    void direct(bool flips_directly);
 
 private:
     struct State;

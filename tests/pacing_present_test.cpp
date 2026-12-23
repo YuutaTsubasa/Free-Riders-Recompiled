@@ -155,9 +155,45 @@ void late_image_gives_way() {
     require(freed.size() == 2 && freed[0] == 3 && freed[1] == 4 && pacer.queued() == 0 && pacer.next_issue() < 0,
             "dropping the queue hands every image back");
 }
+// A composed window (his composition and flip_late): the composition clock
+// runs at 60 Hz under a 144 Hz mode, and every image reaches the screen a
+// refresh after its target.
+void composed_window() {
+    using namespace sfr::pacing;
+    PacingProbe pacer;
+    std::ostringstream log;
+    pacer.presenting(true);
+    pacer.display(144, log);
+    for (int i = 1; i <= 40; ++i) {
+        pacer.composition(1 + i / 60.0, false);
+        pacer.display(144, log);  // the mode, reported again every frame
+    }
+    require(std::abs(pacer.refresh_hz() - 60) < 0.5, "a 60 Hz composition clock under a 144 Hz mode is the display");
+    pacer.composition(2, true);
+    require(std::abs(pacer.refresh_hz() - 144) < 0.5, "images that flip directly get the mode again");
+
+    // Flips one refresh late: one alone is not a lag; a run of them is.
+    const double period = 1 / 144.0;
+    uint32_t count = 0;
+    const auto show = [&](double target, double refreshes_late) {
+        PaceEntry entry;
+        entry.target = target;
+        entry.issue = target - period;
+        pacer.presented(entry, entry.issue, entry.issue, ++count);
+        pacer.flip(count, target + refreshes_late * period, count);
+    };
+    for (int i = 0; i < 10; ++i) show(3 + i * period, 0);
+    show(3 + 10 * period, 1);
+    require(pacer.flip_lag() == 0, "a single late flip is not a lag");
+    for (int i = 11; i < 60; ++i) show(3 + i * period, 1);
+    require(pacer.flip_lag() == 1, "a run of flips a refresh late is a lag of one");
+    for (int i = 60; i < 120; ++i) show(3 + i * period, 0);
+    require(pacer.flip_lag() == 0, "flips on time again end the lag");
+}
 }  // namespace
 
 int main() {
+    composed_window();
     at_144_hz();
     at_60_hz();
     slow_gpu();
