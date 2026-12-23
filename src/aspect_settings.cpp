@@ -3,6 +3,7 @@
 #include "native_presentation.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -34,7 +35,11 @@ uint32_t size_env(const char* name) {
 }
 
 
+// Set by decide_width: the width came from a shape (follows_shape).
+std::atomic<bool> shape_followed{false};
+
 uint32_t decide_width(uint32_t guest_width, uint32_t guest_height) {
+    shape_followed = false;
     if (original_mode()) {
         std::cerr << "NATIVE_ASPECT mode=original logical_width=" << guest_width << '\n';
         return guest_width;
@@ -86,7 +91,21 @@ uint32_t decide_width(uint32_t guest_width, uint32_t guest_height) {
         out_height = size_env("SFR_WINDOW_HEIGHT");
         source = "window";
     }
+#ifndef __ANDROID__
+    // A window can be made wider while the game runs or go full screen on
+    // the display (Alt+Enter): the frame takes the wider of the window's and
+    // the display's shape, and a narrower window shows its middle
+    // (visible_width), as the new Windows core of PR #467 does.
+    if (out_width && out_height && !fullscreen) {
+        const auto [w, h] = primary_display_size();
+        if (w && h && uint64_t(w) * out_height > uint64_t(out_width) * h) {
+            out_width = w; out_height = h;
+            source = "window+display";
+        }
+    }
+#endif
     if (!out_width || !out_height) { out_width = guest_width; out_height = guest_height; source = "default"; }
+    shape_followed = true;
     // As wide as that shape at the title's height, even, within the bounds;
     // 16:9 or narrower (4:3, 16:10) keeps the title's width (letterboxed).
     // The bound is the render size limit (8192, about 11:1), not a shape a
@@ -110,6 +129,8 @@ bool original_mode() {
     static const bool original = lower_env("SFR_ASPECT_MODE") != "auto";
     return original;
 }
+
+bool follows_shape() { return shape_followed; }
 
 bool two_player_wide() {
     static const bool on = [] {

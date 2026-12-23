@@ -78,6 +78,31 @@ void camera_aspect() {
     require(camera_aspect(1680, 0, 0) == title, "no height: 16:9");
 }
 
+// The part of a wide frame a window shows (live window shape).
+void live_window_shape() {
+    using sfr::aspect::visible_width;
+    require(visible_width(1680, 720, 1680, 720) == 1680, "a window of the frame's shape shows all of it");
+    require(visible_width(2520, 1080, 1680, 720) == 1680, "at any size");
+    require(visible_width(1280, 720, 1680, 720) == 1280, "a 16:9 window shows the 16:9 middle");
+    require(visible_width(1920, 1080, 2560, 720) == 1280, "of a 32:9 frame too");
+    require(visible_width(2560, 1080, 2560, 720) == 1706, "a 64:27 window shows its own shape of a 32:9 frame");
+    require(visible_width(960, 720, 1680, 720) == 1280, "a 4:3 window is never shown less than the 16:9 middle");
+    require(visible_width(540, 960, 1680, 720) == 1280, "a tall one neither");
+    require(visible_width(3440, 1440, 1680, 720) == 1680, "a wider window shows all of it (black at the sides)");
+    require(visible_width(1678, 720, 1680, 720) == 1680, "within rounding: all of it");
+    require(visible_width(960, 720, 1280, 720) == 1280, "a 16:9 frame is always shown whole");
+    require(visible_width(0, 720, 1680, 720) == 1680 && visible_width(1280, 0, 1680, 720) == 1680,
+            "no window size: all of it");
+    using sfr::aspect::edge_shift;
+    const float share = 1280.0f / 1680.0f;
+    require(edge_shift(share, 1680, 1680) == 1.0f - share, "the whole frame shown: to the frame's edge");
+    require(edge_shift(share, 0, 1680) == 1.0f - share, "nothing shown yet: as before");
+    require(edge_shift(share, 1280, 1680) == 0.0f, "the 16:9 middle shown: no shift");
+    const float part = edge_shift(share, 1480, 1680);
+    require(part > 0.0f && part < 1.0f - share && part == 1480.0f / 1680.0f - share, "to the shown part's edge");
+    require(edge_shift(0.9f, 1280, 1680) == 0.0f, "never inwards");
+}
+
 int main() {
     try {
         parsing();
@@ -85,6 +110,7 @@ int main() {
         layout_helpers();
         race_layout();
         camera_aspect();
+        live_window_shape();
     } catch (const std::exception& error) {
         std::cerr << "aspect_settings_test failed: " << error.what() << '\n';
         return 1;

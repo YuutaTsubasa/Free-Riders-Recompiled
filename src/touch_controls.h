@@ -121,6 +121,12 @@ struct TouchOverlay {
 constexpr size_t touch_constant_words = 30;
 constexpr size_t touch_readout_word = touch_constant_words - 1;
 static_assert(2 + TouchOverlay::circles * 2 <= touch_readout_word);
+// The word after the circles holds, as a 32-bit float, the left edge of the
+// part of the frame the blit samples (a window narrower than a wide frame
+// shows its middle: aspect_settings.h visible_width). blit.hlsl reads it as
+// g_Circles[5].z; pack_touch_overlay leaves it 0.
+constexpr size_t blit_origin_word = 2 + TouchOverlay::circles * 2;
+static_assert(blit_origin_word == 24 && blit_origin_word < touch_readout_word);
 std::array<uint32_t, touch_constant_words> pack_touch_overlay(const TouchOverlay& overlay);
 uint16_t float_to_half(float value);
 float half_to_float(uint16_t half);

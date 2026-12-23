@@ -121,4 +121,39 @@ inline constexpr uint32_t title_calibration_width = 880;
     return width > center_width(height) + 8;
 }
 
+// Whether the logical width follows a shape (the window's or the display's,
+// auto mode without SFR_ASPECT_RATIO or SFR_ASPECT_WIDTH): only then does a
+// window of another shape show part of the frame (visible_width). A ratio
+// the player chose is kept, letterboxed. Known once logical_width is asked.
+[[nodiscard]] bool follows_shape();
+
+// The part of a frame_width x frame_height frame a window out_width x
+// out_height shows (live window shape, as in the new Windows core of PR
+// #467): as wide as the window's shape at the frame's height, never narrower
+// than the frame's centered 16:9 area and never wider than the frame. The
+// race is drawn hor+ (camera_aspect) and the 16:9 screens sit in the middle,
+// so the middle of a wide frame is what a narrower frame would show: a
+// window made narrower while the game runs shows the middle at the frame's
+// own pixel size, instead of the whole frame shrunk into it with black above
+// and below. A frame that is 16:9 or narrower is always shown whole, as is
+// one the window is within rounding of.
+[[nodiscard]] constexpr uint32_t visible_width(uint32_t out_width, uint32_t out_height, uint32_t frame_width,
+                                               uint32_t frame_height) noexcept {
+    if (!out_width || !out_height || !frame_height || !wider_than_16x9(frame_width, frame_height)) return frame_width;
+    const uint32_t least = center_width(frame_height);
+    const uint64_t shape = (uint64_t(frame_height) * out_width + out_height) / (2ull * out_height) * 2ull;
+    if (shape + 8 >= frame_width) return frame_width;
+    return shape <= least ? least : uint32_t(shape);
+}
+
+// How far (in clip space, x) a race HUD piece anchored to an edge moves out
+// from the centered 16:9 area, which is layout_share of the frame's width:
+// to the edge of the part the window shows, visible of frame_width
+// (visible_width). The whole frame shown, that is the frame's edge
+// (1 - layout_share), as before.
+[[nodiscard]] constexpr float edge_shift(float layout_share, uint32_t visible, uint32_t frame_width) noexcept {
+    const float shown = frame_width && visible && visible < frame_width ? float(visible) / float(frame_width) : 1.0f;
+    return shown > layout_share ? shown - layout_share : 0.0f;
+}
+
 }

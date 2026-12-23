@@ -593,6 +593,9 @@ uint32_t GuestGraphics::create_device(uint32_t adapter, uint32_t mode, uint32_t 
     for (auto& control : next->blend_controls) control = decode_blend_control(blend_defaults.effective);
     graphics_.initialize();
     next->presentation = std::make_unique<NativePresentation>(graphics_,words[0],words[1]);
+    // A window of another shape shows the middle of a frame shaped to the
+    // window or display (live window shape), not of one the player's ratio set.
+    next->presentation->set_crop_to_window(aspect::follows_shape());
     next->shaders = std::make_unique<NativeShaders>(memory_,graphics_);
 
     memory_.map(device_address, device_size);

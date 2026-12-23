@@ -1746,7 +1746,10 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
             // in the middle. The shift is the margin beside the centered area,
             // (width - center) / 2 pixels, i.e. 1 - center/width in clip space, so
             // a sprite keeps its distance to its own edge at any width (vertical
-            // position is left as the title has it).
+            // position is left as the title has it). A window narrower than the
+            // frame shows its middle (aspect_settings.h visible_width): the
+            // pieces go to the edges of that part instead, so a window made
+            // narrower while racing keeps the whole HUD (edge_shift).
             constexpr uint32_t race_flag=0x83E52F8C;
             if(sfr::aspect::hud_anchor() && memory.load<uint32_t>(race_flag)!=0 && uint32_t(ctx.lr)==0x824C08A4) {
                 int side=race_hud_side(memory,ctx.r1.u32,two_player_race);
@@ -1764,7 +1767,9 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
                     }
                     side=sfr::race_hud::half_side(lo,hi,float(layout_width));
                 }
-                if(side==-1 || side==+1) draw.shared.screen_space_offset[0]=float(side)*(1.0f-layout_share);
+                if(side==-1 || side==+1)
+                    draw.shared.screen_space_offset[0]=float(side)*
+                        sfr::aspect::edge_shift(layout_share,presentation.shown_width(),logical_width);
             }
         }
     }
