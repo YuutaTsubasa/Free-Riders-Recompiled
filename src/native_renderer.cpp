@@ -16,6 +16,10 @@
 #ifdef _WIN32
 #include "plume_d3d11.h"
 #include "plume_d3d12.h"
+#ifdef _WIN32
+#include "d3d12_pipeline_library.h"
+#endif
+#include "pipeline_library_file.h"
 #endif
 #include "plume_vulkan.h"
 #include "vulkan_shader_source.h"
@@ -628,6 +632,43 @@ struct NativeRenderer::Impl {
     std::vector<std::unique_ptr<plume::RenderBuffer>> retired;
 #ifdef _WIN32
     std::unique_ptr<DxcLinker> dxc;
+    // The pixel shaders DXC linked (specialized), kept beside the pipeline
+    // library as d3d12-linked.bin, so a later start links none it has seen.
+    // SFR_LINKED_SHADER_CACHE=0 (or SFR_PIPELINE_CACHE=0) links every one.
+    struct LinkedShaderFile {
+        std::filesystem::path path;
+        LinkedShaders shaders;
+        bool opened = false, enabled = false, dirty = false;
+        size_t cached = 0, made = 0;
+        static PipelineLibraryIdentity identity() {
+            PipelineLibraryIdentity id;
+            id.build = d3d12_build_identity() + " dxc-link-1";
+            return id;
+        }
+        void open() {
+            if (opened) return;
+            opened = true;
+            const char* setting = std::getenv("SFR_LINKED_SHADER_CACHE");
+            const char* cache = std::getenv("SFR_PIPELINE_CACHE");
+            enabled = !(setting && *setting == '0') && !(cache && *cache == '0');
+            if (!enabled) return;
+            path = d3d12_pipeline_library_path().parent_path() / "d3d12-linked.bin";
+            std::string reason = "missing";
+            const auto bytes = read_pipeline_library_file(path);
+            if (!bytes.empty()) decode_linked_shaders(bytes, identity(), shaders, reason);
+            std::cerr << "LINKED_SHADER_CACHE loaded=" << shaders.size() << (shaders.empty() ? " reason=" + reason : "")
+                      << " path=" << path.generic_string() << '\n';
+        }
+        void save() {
+            if (!enabled || !dirty) return;
+            const auto started = std::chrono::steady_clock::now();
+            const bool saved = write_pipeline_library_file(path, encode_linked_shaders(identity(), shaders));
+            if (saved) dirty = false;
+            std::cerr << "LINKED_SHADER_CACHE saved=" << saved << " shaders=" << shaders.size() << " save_ms="
+                      << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
+                      << '\n';
+        }
+    } linked_file;
 #endif
     uint32_t draws = 0;
     uint32_t pipelines_created = 0;
@@ -1288,7 +1329,23 @@ void NativeRenderer::prepare_pipelines() {
                 std::to_string(flip) + " milliseconds=" + std::to_string(ms) + " slowest_ms=" +
                 std::to_string(slowest_ms) + " slowest_recipe=" + std::to_string(slowest_index) +
                 " resident_mb=" + std::to_string(resident_mib()) + " lanes=" + std::to_string(lanes) +
-                " shaders_ms=" + std::to_string(shaders_ms));
+                " shaders_ms=" + std::to_string(shaders_ms) +
+                [&] {
+                    const auto library = impl_->graphics.pipeline_library_report();
+                    return library.empty() ? std::string() : " " + library;
+                }()
+#ifdef _WIN32
+                + (impl_->linked_file.opened ? " linked_cached=" + std::to_string(impl_->linked_file.cached) +
+                                                   " linked_made=" + std::to_string(impl_->linked_file.made)
+                                             : std::string())
+#endif
+                );
+    // D3D12: what the driver made goes into the pipeline library on disk
+    // now, and what DXC linked into its file.
+    impl_->graphics.save_pipeline_library();
+#ifdef _WIN32
+    impl_->linked_file.save();
+#endif
 }
 
 std::vector<NativeDraw> NativeRenderer::prepared_draws() {
@@ -1570,6 +1627,9 @@ NativeRenderer::~NativeRenderer() {
     impl_->presentation.clear_before_submit();
     impl_->presentation.clear_after_flush();
     impl_->save_manifest();
+#ifdef _WIN32
+    try { impl_->linked_file.save(); } catch (...) {}
+#endif
 }
 uint32_t NativeRenderer::draws() const noexcept { return impl_->draws; }
 
@@ -1720,9 +1780,30 @@ const plume::RenderShader* NativeRenderer::specialized(const ShaderCacheEntry& e
     auto& shader = impl_->linked[key];
     if (!shader) {
 #ifdef _WIN32
-        if (!impl_->dxc) impl_->dxc = std::make_unique<DxcLinker>();
-        const auto bytes = impl_->dxc->link(entry.dxil, spec_constants);
-        shader = impl_->graphics.device().createShader(bytes.data(), bytes.size(), "shaderMain",
+        auto& file = impl_->linked_file;
+        file.open();
+        // The library's bytes and the constants name the linked shader.
+        const uint64_t disk_key = pipeline_library_hash(entry.dxil, 0x4c494e4b00000000ull | spec_constants);
+        const std::vector<uint8_t>* bytes = nullptr;
+        if (file.enabled) {
+            if (const auto found = file.shaders.find(disk_key); found != file.shaders.end()) {
+                bytes = &found->second;
+                ++file.cached;
+            }
+        }
+        std::vector<uint8_t> made;
+        if (!bytes) {
+            if (!impl_->dxc) impl_->dxc = std::make_unique<DxcLinker>();
+            made = impl_->dxc->link(entry.dxil, spec_constants);
+            ++file.made;
+            if (file.enabled) {
+                bytes = &(file.shaders[disk_key] = std::move(made));
+                file.dirty = true;
+            } else {
+                bytes = &made;
+            }
+        }
+        shader = impl_->graphics.device().createShader(bytes->data(), bytes->size(), "shaderMain",
                                                        plume::RenderShaderFormat::DXIL);
 #endif
         if (!shader) unsupported(spec_constants, "linked pixel shader creation failed");

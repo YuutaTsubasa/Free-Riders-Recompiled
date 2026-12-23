@@ -56,6 +56,50 @@ not invoke the development translator. Invalid shader packs retain the existing
 installation error. This feature never skips a draw: combinations not prepared
 still compile on first use and are recorded for later starts.
 
+## Direct3D 12 pipeline library
+
+On Direct3D 12 the pipelines are also kept in a pipeline library
+(`ID3D12PipelineLibrary`), after knuckleslee's `pso_library.cpp` (PR #467).
+Each pipeline is first looked up in the library and only made by the driver
+when it is not there; what the driver makes is stored. The library is written
+after the preparation and when the game closes, as
+`pipeline-cache/d3d12.psolib` (beside the pipeline cache: the folder of
+`SFR_PIPELINE_CACHE_PATH` when that is set). Lookups run on all preparation
+threads at once; only two lookups of the same pipeline wait for each other.
+
+The pixel shaders that need their specialization constants linked by DXC (the
+one-thread step before the pipelines) are kept beside it in
+`pipeline-cache/d3d12-linked.bin`, so a later start links none it has seen.
+
+Both files start with a header naming what they are valid for: the adapter
+(vendor, device, subsystem and revision, not the LUID, which changes every
+boot), the driver version, and the game version with a pipeline-layout
+version. A file for another GPU, driver or game version, or a damaged one, is
+not given to the driver: it is discarded and a new one is started, and the
+log says why (`D3D12_PIPELINE_LIBRARY ... reason=`). The library holds at most
+256 MB.
+
+Measured on 2026-12-23 on the RTX 4090 desktop above (Direct3D 12, 661
+pipelines, 138 linked pixel shaders; two runs each, the second in brackets).
+"Driver cache cleared" is a new installation folder, which the NVIDIA driver
+caches separately; "library present" copies the two files from an earlier
+start into it:
+
+| Preparation time | 2 threads (a 4-thread PC) | 8 threads (the default here) |
+| --- | --- | --- |
+| Driver cache cleared, no library | 7.9 s (7.4 s) | 3.4 s (3.4 s) |
+| Driver cache cleared, library present | 1.35 s (1.41 s) | 1.02 s (1.03 s) |
+| Warm driver cache, no library | 0.48 s (0.44 s) | 0.44 s (0.44 s) |
+| Warm driver cache, library present | 0.11 s (0.11 s) | 0.075 s (0.074 s) |
+
+Of each start without the files, 0.37 s is the one-thread step that links the
+pixel shaders; with `d3d12-linked.bin` it takes 0.008 s. With a warm driver
+cache the pipelines themselves take about as long from the library as from the
+driver's cache (0.07 s on eight threads). The library's gain is when the
+driver's own cache no longer has them: it was cleaned up (Disk Cleanup, or full)
+or the installation was moved. A driver update changes the driver version,
+which discards the library as well, so it does not help there.
+
 ## Coverage and recording
 
 A list collected from one route is not exhaustive. Other courses, characters,
@@ -109,7 +153,11 @@ Developer overrides:
 | `SFR_PIPELINE_PREWARM_LANES=<1-16>` | Number of threads that create pipelines; 1 is the former single thread. |
 | `SFR_PIPELINE_MANIFEST` | Override the packaged manifest path. |
 | `SFR_PIPELINE_MANIFEST_LOCAL` | Override the learned manifest path, e.g. isolate a capture. |
-| `SFR_PIPELINE_CACHE_PATH` | Existing Vulkan driver-cache override, independent of the manifest. |
+| `SFR_PIPELINE_CACHE_PATH` | Vulkan driver-cache override, independent of the manifest; its folder also holds the Direct3D 12 files. |
+| `SFR_PIPELINE_CACHE=0` | No pipeline cache, Direct3D 12 pipeline library or linked-shader file. |
+| `SFR_D3D12_PIPELINE_LIBRARY=0` | Direct3D 12: every pipeline from the driver alone, as before. |
+| `SFR_D3D12_PIPELINE_LIBRARY_PATH` | Direct3D 12: the library's path; the linked-shader file goes in the same folder. |
+| `SFR_LINKED_SHADER_CACHE=0` | Direct3D 12: link every specialized pixel shader with DXC again. |
 
 Preparing on a fast desktop does not establish loading time or stutter reduction
 on a handheld. Validate the supplied list on the target device before claiming

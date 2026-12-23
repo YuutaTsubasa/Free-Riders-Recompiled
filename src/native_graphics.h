@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -38,6 +39,11 @@ const char* graphics_backend_name(GraphicsBackend backend);
 // 10 bits and minor 8 (576.52.0). 0 (not reported) is "unknown".
 std::string graphics_driver_version(GraphicsBackend backend, uint32_t vendor_id, uint64_t packed);
 
+// Where D3D12's pipeline library is kept: SFR_D3D12_PIPELINE_LIBRARY_PATH,
+// else d3d12.psolib beside the pipeline cache (the folder of
+// SFR_PIPELINE_CACHE_PATH, or pipeline-cache/).
+std::filesystem::path d3d12_pipeline_library_path();
+
 class NativeGraphics {
 public:
     NativeGraphics();
@@ -48,6 +54,11 @@ public:
 
     void initialize();
     [[nodiscard]] bool initialized() const noexcept;
+    // D3D12's pipeline library (d3d12_pipeline_library.h): written now if
+    // something was stored since the last write; and its counters for the
+    // preparation's log line (empty without a library).
+    void save_pipeline_library();
+    [[nodiscard]] std::string pipeline_library_report() const;
     plume::RenderDevice& device();
     plume::RenderCommandQueue& queue();
     [[nodiscard]] GraphicsBackend backend() const noexcept;
