@@ -849,6 +849,8 @@ SFR_INPUT_HOOK(sub_827707B0) {
                 cost.clear();
             }
         }
+        // The sensor's players own the menu cursor: a mouse does not move it.
+        pointer_cursor.store(0,std::memory_order_relaxed);
         ctx.r3.u64=0;
         return;
     }
