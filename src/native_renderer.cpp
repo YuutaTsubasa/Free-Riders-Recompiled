@@ -16,9 +16,7 @@
 #ifdef _WIN32
 #include "plume_d3d11.h"
 #include "plume_d3d12.h"
-#ifdef _WIN32
 #include "d3d12_pipeline_library.h"
-#endif
 #include "pipeline_library_file.h"
 #endif
 #include "plume_vulkan.h"
