@@ -710,9 +710,9 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
      "在遊戲中按下就會存一張截圖。Print Screen 鍵留給 Windows 使用。"},
     {"That key is already used by a player's controls.", "這個鍵已經是玩家的操作按鍵。"},
     {"Controller's Share button", "手把的分享鍵"},
-    {"The Share or Capture button of an Xbox Series, Switch or PlayStation 5 controller also takes one. "
-     "On Steam Deck, Steam's own screenshot (STEAM + R1) works too.",
-     "Xbox Series、Switch 或 PlayStation 5 手把的分享（擷取）鍵也能截圖。在 Steam Deck 上，Steam 自己的截圖（STEAM + R1）也可以用。"},
+    {"An Xbox Series controller's Share button, a Switch controller's Capture button or a PlayStation 5 "
+     "controller's microphone button also takes one. On Steam Deck, Steam's own screenshot (STEAM + R1) works too.",
+     "Xbox Series 手把的分享鍵、Switch 手把的擷取鍵或 PlayStation 5 手把的麥克風鍵也能截圖。在 Steam Deck 上，Steam 自己的截圖（STEAM + R1）也可以用。"},
     {"Screenshot format", "截圖格式"},
     {"PNG keeps every pixel exactly; JPEG files are smaller.", "PNG 完整保留每個像素；JPEG 檔案比較小。"},
     {"Screenshot folder", "截圖資料夾"},

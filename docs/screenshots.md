@@ -5,8 +5,8 @@
 ## 玩家看到的
 
 - 遊戲中按 **F12**（啟動器「控制器與按鍵」分頁最下面的「截圖」可以換鍵或清掉）就存一張截圖，畫面中間
-  出現約兩秒的 `SCREENSHOT SAVED`。Linux／macOS 上手把的分享（擷取）鍵也可以截（Xbox
-  Series、Switch、PlayStation 5 手把；SDL 的 misc 按鍵），可以關掉。
+  出現約兩秒的 `SCREENSHOT SAVED`。Linux／macOS 上手把的 SDL misc 按鍵也可以截（Xbox
+  Series 的分享鍵、Switch 的擷取鍵、PlayStation 5 的麥克風鍵；PS5 的 Create 鍵已經是 Back），可以關掉。
 - 存成 **PNG**（預設，像素完全一樣）或 **JPEG**（品質 92、不降色度取樣；比賽畫面約是 PNG 的三分之一到五分之一大）。
 - 預設資料夾是使用者「圖片」裡的 `Free Riders Recompiled`：Windows 用系統的「圖片」資料夾
   （`CSIDL_MYPICTURES`，被搬到別處也跟著走），Linux 用 `XDG_PICTURES_DIR`（環境變數或
