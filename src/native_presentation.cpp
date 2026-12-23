@@ -317,6 +317,10 @@ struct NativePresentation::Impl {
     // One of the title's own render surfaces (NativePresentation::set_target).
     struct SurfaceTarget {
         uint32_t width = 0, height = 0;  // pixels
+        // A shadow map at the launcher's Shadow resolution (SFR_SHADOW_SCALE):
+        // its own logical/pixel ratio, not the frame's (target_own_scale).
+        bool own_scale = false;
+        std::array<float, 2> own_ratio{1, 1};
         std::unique_ptr<plume::RenderTexture> color, depth;
         // Asking side: textures a clear swapped out (replace_target_attachment)
         // and a framebuffer for each pairing of colour and depth used. Every
@@ -2626,6 +2630,14 @@ void NativePresentation::set_target(uint64_t key, uint32_t surface_width, uint32
         };
         made->width = pixels(surface_width, impl_->render_width, impl_->width);
         made->height = pixels(surface_height, impl_->render_height, impl_->height);
+        // The launcher's Shadow resolution: the title's shadow map (its one
+        // 768x768 surface) at 1, 2 or 4 times its own size, whatever Render
+        // Size is. Its resolves carry that ratio (target_own_scale).
+        if (const uint32_t times = shadow_scale(); times && surface_width == 768 && surface_height == 768) {
+            made->width = made->height = (std::min)(768u * times, render_scale::max_extent);
+            made->own_ratio = {768.0f / float(made->width), 768.0f / float(made->height)};
+            made->own_scale = made->width != pixels(surface_width, impl_->render_width, impl_->width);
+        }
         auto& device = impl_->graphics->device();
         made->color = device.createTexture(
             plume::RenderTextureDesc::ColorTarget(made->width, made->height, plume::RenderFormat::B8G8R8A8_UNORM));
@@ -2667,6 +2679,22 @@ plume::RenderTexture& NativePresentation::target_depth() {
 }
 
 const void* NativePresentation::target_identity() const noexcept { return impl_->target; }
+
+std::optional<std::array<float, 2>> NativePresentation::target_own_scale() const noexcept {
+    if (!impl_->target || !impl_->target->own_scale) return std::nullopt;
+    return impl_->target->own_ratio;
+}
+
+uint32_t NativePresentation::shadow_scale() {
+    static const uint32_t times = [] {
+        const char* text = std::getenv("SFR_SHADOW_SCALE");
+        const uint32_t value = text ? uint32_t(std::strtoul(text, nullptr, 10)) : 0;
+        const uint32_t chosen = value == 1 || value == 2 || value == 4 ? value : 0u;
+        std::cerr << "NATIVE_SHADOW_SCALE times=" << chosen << (chosen ? "" : " (follows Render Size)") << '\n';
+        return chosen;
+    }();
+    return times;
+}
 
 void NativePresentation::mark_gpu_pass(const char* copy) {
     if (!Impl::gpu_pass_timing()) return;

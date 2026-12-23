@@ -83,6 +83,12 @@ public:
     plume::RenderTexture& target_depth();
     // The current render surface, as an identity (null for the framebuffer).
     [[nodiscard]] const void* target_identity() const noexcept;
+    // The bound surface's logical/pixel ratio when it is not the frame's (a
+    // shadow map at the launcher's Shadow resolution); none otherwise.
+    [[nodiscard]] std::optional<std::array<float, 2>> target_own_scale() const noexcept;
+    // SFR_SHADOW_SCALE: 1, 2 or 4 times the shadow map's own size; 0 (unset)
+    // follows Render Size, as before.
+    static uint32_t shadow_scale();
     // Aliased resolves (Marathon Recompiled's): a resolve out of a render
     // surface leaves the surface sampled where it is instead of copying it.
     // mark_target_read records that the current surface's colour or depth is

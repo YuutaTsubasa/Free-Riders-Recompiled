@@ -174,6 +174,8 @@ enum Text {
     SectionTouchLayout, TouchLayoutHint, TouchLayoutStickArea, TouchLayoutPick, TouchLayoutSize, TouchLayoutReset,
     TouchLayoutResetAll,
     SmoothMotion, SmoothMotionHint,
+    AnisotropyLabel, AnisotropyHint, QualityOff, ShadowScaleLabel, ShadowScaleHint, ShadowFollow,
+    MotionBlurLabel, MotionBlurHint,
     TextCount
 };
 
@@ -675,6 +677,19 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
      "Does nothing on a 60 Hz display, or with Vulkan and Vertical sync on.",
      "在更新率高於 60 Hz 的螢幕上比賽時，用前後兩格遊戲畫面做出中間的畫面插進去，讓動作看起來更流暢。"
      "遊戲本身仍是 60 fps；畫面會晚大約一格，GPU 負擔也會變重。60 Hz 的螢幕上，或用 Vulkan 並開著垂直同步時沒有作用。"},
+    {"Anisotropic filtering", "異向性過濾"},
+    {"Keeps the road and walls sharp where they stretch into the distance. Off keeps the game's own look; "
+     "higher values cost a little more GPU time.",
+     "讓延伸到遠方的路面和牆面保持清楚。關閉時維持遊戲原本的樣子；數值越高，GPU 負擔稍微增加。"},
+    {"Off", "關閉"},
+    {"Shadow resolution", "陰影解析度"},
+    {"Draws shadows in more detail. Follow Render Size keeps the shadows as they are; 2x and 4x are sharper "
+     "at any Render Size and cost GPU time.",
+     "以更多細節繪製陰影。「跟隨渲染尺寸」維持原本的陰影；2x 和 4x 在任何渲染尺寸下都更清楚，但會增加 GPU 負擔。"},
+    {"Follow Render Size", "跟隨渲染尺寸"},
+    {"Motion blur", "動態模糊"},
+    {"The streaks around the edges of the screen at high speed. Turn it off for a clearer picture.",
+     "高速時畫面周圍出現的放射狀模糊。關閉後畫面比較清楚。"},
 }};
 
 int language = 0;
@@ -2682,6 +2697,31 @@ struct Launcher {
         });
         setting_row(tr(SharpScaling), tr(SharpScalingHint), switch_width, scale, [&] {
             toggle("##sharp_scaling", &settings.sharp_scaling);
+        });
+        // A combo of fixed choices: 0 is shown as `zero`, others as "<n>x".
+        const auto choice_combo = [&](const char* id, uint32_t& value, std::initializer_list<uint32_t> choices, Text zero) {
+            const auto label = [&](uint32_t v) { return v ? std::to_string(v) + "x" : std::string(tr(zero)); };
+            ImGui::SetNextItemWidth(combo_width);
+            if (ImGui::BeginCombo(id, label(value).c_str())) {
+                for (const uint32_t choice : choices) {
+                    const bool chosen = choice == value;
+                    if (ImGui::Selectable(label(choice).c_str(), chosen)) {
+                        value = choice;
+                        ::play(sfr::UiSound::confirm);
+                    }
+                    if (chosen) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+        };
+        setting_row(tr(AnisotropyLabel), tr(AnisotropyHint), combo_width, scale, [&] {
+            choice_combo("##anisotropy", settings.anisotropy, {0, 2, 4, 8, 16}, QualityOff);
+        });
+        setting_row(tr(ShadowScaleLabel), tr(ShadowScaleHint), combo_width, scale, [&] {
+            choice_combo("##shadow_scale", settings.shadow_scale, {0, 1, 2, 4}, ShadowFollow);
+        });
+        setting_row(tr(MotionBlurLabel), tr(MotionBlurHint), switch_width, scale, [&] {
+            toggle("##motion_blur", &settings.motion_blur);
         });
         setting_row(tr(SmoothMotion), tr(SmoothMotionHint), switch_width, scale, [&] {
             toggle("##smooth_motion", &settings.smooth_motion);

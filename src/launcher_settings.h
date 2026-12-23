@@ -56,6 +56,14 @@ struct LauncherSettings {
     // blended between two game frames are shown in between them
     // (docs/frame-interpolation.md). Off by default for now.
     bool smooth_motion = false;
+    // Quality options (knuckleslee's, PR #467). The defaults keep the game's
+    // own look: SFR_ANISOTROPY, anisotropic filtering of 2, 4, 8 or 16 forced
+    // on the game's smoothly filtered textures (0 off); SFR_SHADOW_SCALE, the
+    // shadow maps at 1, 2 or 4 times their own size (0 follows Render Size);
+    // SFR_MOTION_BLUR, the radial blur of a race at speed.
+    uint32_t anisotropy = 0;
+    uint32_t shadow_scale = 0;
+    bool motion_blur = true;
     bool audio = true;
     uint32_t volume = 100;           // percent
     bool skip_movies = false;

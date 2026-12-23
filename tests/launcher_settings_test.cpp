@@ -40,6 +40,9 @@ void settings_round_trip() {
     settings.vsync = true;
     settings.sharp_scaling = true;
     settings.smooth_motion = true;
+    settings.anisotropy = 8;
+    settings.shadow_scale = 4;
+    settings.motion_blur = false;
     settings.audio = false;
     settings.volume = 35;
     settings.skip_movies = true;
@@ -77,6 +80,18 @@ void settings_round_trip() {
     require(read.smooth_motion && !sfr::LauncherSettings{}.smooth_motion && value_of(read, "SFR_INTERP_PRESENT") == "1" &&
                 value_of(sfr::LauncherSettings{}, "SFR_INTERP_PRESENT") == "0" && value_of(read, "SFR_INTERP_KEEP").empty(),
             "smooth motion survives a round trip, is off by default, and clears the experiments' switches");
+    {
+        const sfr::LauncherSettings defaults;
+        require(read.anisotropy == 8 && read.shadow_scale == 4 && !read.motion_blur && value_of(read, "SFR_ANISOTROPY") == "8" &&
+                    value_of(read, "SFR_SHADOW_SCALE") == "4" && value_of(read, "SFR_MOTION_BLUR") == "0",
+                "the quality options survive a round trip and reach the game");
+        require(defaults.anisotropy == 0 && defaults.shadow_scale == 0 && defaults.motion_blur &&
+                    value_of(defaults, "SFR_ANISOTROPY") == "0" && value_of(defaults, "SFR_SHADOW_SCALE") == "0" &&
+                    value_of(defaults, "SFR_MOTION_BLUR") == "1",
+                "the quality options default to the game's own look");
+        const auto odd = sfr::parse_launcher_settings("anisotropy=3\nshadow_scale=3\n");
+        require(odd.anisotropy == 0 && odd.shadow_scale == 0, "an anisotropy or shadow scale that is not offered reads as the default");
+    }
     require(!read.application_menu && sfr::LauncherSettings{}.application_menu &&
                 sfr::parse_launcher_settings("").application_menu,
             "the application menu entry is on by default and its switch survives a round trip");

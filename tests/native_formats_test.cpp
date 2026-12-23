@@ -591,6 +591,19 @@ int main() {
             const auto base_map = sfr::fetch_sampler(words, true);
             require(base_map.minLOD == 2.0f && base_map.maxLOD == 2.0f, "base map samples min mip only");
         }
+        {
+            // Anisotropic filtering: forced on linear min and mag only.
+            sfr::FetchWords words{};
+            words[3] = (1u << 19) | (1u << 21) | (1u << 23);    // linear mag, min and mip
+            require(!sfr::fetch_sampler(words, true).anisotropyEnabled, "off unless asked for");
+            const auto forced = sfr::fetch_sampler(words, true, 8);
+            require(forced.anisotropyEnabled && forced.maxAnisotropy == 8, "linear filters take the level");
+            require(!sfr::fetch_sampler(words, true, 1).anisotropyEnabled, "a level of 1 is off");
+            words[3] = (1u << 21) | (1u << 23);                  // point mag
+            require(!sfr::fetch_sampler(words, true, 8).anisotropyEnabled, "a point filter keeps the title's sampler");
+            words[3] = (1u << 19) | (1u << 21) | (2u << 23);    // linear, base map
+            require(!sfr::fetch_sampler(words, true, 8).anisotropyEnabled, "a base map keeps the title's sampler");
+        }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

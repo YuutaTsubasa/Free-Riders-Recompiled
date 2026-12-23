@@ -135,6 +135,24 @@ SFR_CONCURRENT_HOOK(sub_823E29C0) {
         std::cerr << "GAME_PATCH scene_camera_aspect camera=0x" << std::hex << camera << std::dec << " aspect=" << aspect << '\n';
 }
 
+PPC_FUNC_IMPL(__imp__sub_82446B80);
+
+// The launcher's Motion blur (SFR_MOTION_BLUR=0 turns it off): the radial blur
+// drawn over a race at speed. 82446B80 is its draw (the slot at +24 of the
+// effect's vtable 821A8A14, called from 82447580); a blur whose flag at +21 is
+// clear already returns from it without drawing, so skipping it leaves the
+// frame as it was. The screen copy before it and the heat haze (82446610)
+// still run. Found by knuckleslee (PR #467, CORE_RADIAL_BLUR).
+SFR_CONCURRENT_HOOK(sub_82446B80) {
+    static const bool enabled = [] {
+        const char* text = std::getenv("SFR_MOTION_BLUR");
+        const bool on = !text || *text != '0';
+        std::cerr << "GAME_PATCH motion_blur enabled=" << on << '\n';
+        return on;
+    }();
+    if (enabled) __imp__sub_82446B80(ctx, base);
+}
+
 PPC_FUNC_IMPL(__imp__sub_8226CB10);
 PPC_FUNC_IMPL(__imp__sub_823F18D0);
 

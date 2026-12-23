@@ -328,6 +328,25 @@ bool astc_supported(NativeGraphics& graphics) {
     return supported;
 }
 
+// The launcher's Anisotropic filtering (SFR_ANISOTROPY), within what the
+// device samples: Vulkan needs the samplerAnisotropy feature and caps it at
+// maxSamplerAnisotropy (Direct3D 12 and 11 always allow 16). Below 2 is off.
+uint32_t device_anisotropy(NativeGraphics& graphics) {
+    uint32_t level = anisotropy_level(), limit = 16;
+    if (level && graphics.backend() == GraphicsBackend::vulkan) {
+        const VkPhysicalDevice physical = static_cast<plume::VulkanDevice&>(graphics.device()).physicalDevice;
+        VkPhysicalDeviceFeatures features{};
+        vkGetPhysicalDeviceFeatures(physical, &features);
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physical, &properties);
+        limit = features.samplerAnisotropy == VK_TRUE ? uint32_t(properties.limits.maxSamplerAnisotropy) : 0u;
+        level = (std::min)(level, limit);
+    }
+    if (level < 2) level = 0;
+    std::cerr << "NATIVE_ANISOTROPY level=" << level << " requested=" << anisotropy_level() << " device_max=" << limit << '\n';
+    return level;
+}
+
 // What the Vulkan driver supports of the formats the game needs, logged once.
 // A format a driver cannot sample or fetch shows up as wrong colours or
 // missing geometry, so a report from an unfamiliar device says in one line
@@ -553,6 +572,14 @@ struct NativeRenderer::Impl {
     // Issue #365) and not resolved to since: their logical/physical ratio,
     // which the draws that sample them use instead of the current one.
     std::unordered_map<uint32_t, std::array<float, 2>> stale_resolve_scale;
+    // Resolves out of a surface with a ratio of its own (a shadow map at the
+    // launcher's Shadow resolution, NativePresentation::target_own_scale):
+    // that ratio, before an older copy's or the current one.
+    std::unordered_map<uint32_t, std::array<float, 2>> own_resolve_scale;
+    void note_own_scale(uint32_t index, const std::optional<std::array<float, 2>>& ratio) {
+        if (ratio) own_resolve_scale[index] = *ratio;
+        else own_resolve_scale.erase(index);
+    }
     // The resolved-texture ratio of a draw sampling these descriptors, and
     // which of them it marks (SharedConstants::resolved_texture_scale): the
     // current render scale's, or an older copy's where one is sampled with no
@@ -1935,6 +1962,7 @@ uint32_t NativeRenderer::adopt_resolved_target(uint32_t physical, bool depth) {
         auto& aliases = impl_->pending_aliases[surface];
         std::erase_if(aliases, [&](const Impl::Alias& alias) { return alias.physical == physical; });
         aliases.push_back({physical, source, width, height, format, depth});
+        impl_->note_own_scale(view, presentation.target_own_scale());
         impl_->resolve_to(physical, view);
         return view;
     }
@@ -1943,6 +1971,7 @@ uint32_t NativeRenderer::adopt_resolved_target(uint32_t physical, bool depth) {
     // that sample it: submitting and waiting here would cost a GPU round trip
     // for each of a frame's resolves.
     const uint32_t index = own_resolve(*impl_, physical, width, height, format, depth);
+    impl_->note_own_scale(index, presentation.target_own_scale());
     impl_->resolve_to(physical, index);
     ++impl_->resolve_copies;
     presentation.record_async(ResolveCopy{source, impl_->texture_objects[index - first_texture].get(),
@@ -1958,6 +1987,7 @@ static uint32_t own_resolve(NativeRenderer::Impl& impl, uint32_t physical, uint3
         impl.stale_resolve_scale.erase(own.index);
         if (own.width == width && own.height == height && own.format == format) return own.index;
         impl.resolved_texture_indices.reset(own.index);
+        impl.own_resolve_scale.erase(own.index);
         impl.released_texture_indices.push_back(own.index);
         ++impl.texture_generation;
         impl.resolved_own.erase(found);
@@ -1998,7 +2028,10 @@ void NativeRenderer::materialize_aliases(const void* surface) {
         return false;
     };
     const auto copy_out = [&](const Impl::Alias& alias, std::map<uint32_t, uint32_t>::iterator current) {
+        const auto own = impl_->own_resolve_scale.find(current->second);
+        const auto ratio = own != impl_->own_resolve_scale.end() ? std::optional(own->second) : std::nullopt;
         const uint32_t index = own_resolve(*impl_, alias.physical, alias.width, alias.height, alias.format, alias.depth);
+        impl_->note_own_scale(index, ratio);
         current->second = index;
         ++impl_->texture_generation;
         ++impl_->resolve_copies;
@@ -2037,7 +2070,7 @@ bool NativeRenderer::Impl::resolved_scale(const SharedConstants& shared, std::ar
     const std::array<float, 2> current{float(presentation.width()) / float(presentation.render_width()),
                                        float(presentation.height()) / float(presentation.render_height())};
     const bool current_scaled = current[0] != 1.0f || current[1] != 1.0f;
-    if (!current_scaled && stale_resolve_scale.empty()) return false;
+    if (!current_scaled && stale_resolve_scale.empty() && own_resolve_scale.empty()) return false;
     // Each resolved descriptor's own ratio: an older copy's, or the current one.
     std::array<std::array<float, 2>, 16> ratios{};
     uint32_t resolved = 0, fresh = 0;
@@ -2045,9 +2078,11 @@ bool NativeRenderer::Impl::resolved_scale(const SharedConstants& shared, std::ar
         const uint32_t descriptor = shared.texture_2d[s];
         if (descriptor >= texture_capacity || !resolved_texture_indices.test(descriptor)) continue;
         resolved |= 1u << s;
+        const auto own = own_resolve_scale.find(descriptor);
         const auto older = stale_resolve_scale.find(descriptor);
-        ratios[s] = older != stale_resolve_scale.end() ? older->second : current;
-        if (older == stale_resolve_scale.end()) fresh |= 1u << s;
+        ratios[s] = own != own_resolve_scale.end() ? own->second
+                    : older != stale_resolve_scale.end() ? older->second : current;
+        if (own != own_resolve_scale.end() || older == stale_resolve_scale.end()) fresh |= 1u << s;
     }
     if (!resolved) return false;
     // One ratio a draw (the shared constants have one), and a resolve at 1:1
@@ -2095,6 +2130,7 @@ void NativeRenderer::release_surface_views() {
         }
         impl_->set_texture(index, flat, flat_view);
         impl_->texture_views[index - first_texture].reset();
+        impl_->own_resolve_scale.erase(index);
         impl_->resolved_texture_indices.reset(index);
         impl_->alias_indices.erase(index);
         impl_->free_texture_indices.push_back(index);
@@ -2552,6 +2588,7 @@ void NativeRenderer::invalidate(uint32_t physical, uint32_t size) {
          it != impl_->resolved_own.end() && uint64_t(it->first) < end;) {
         impl_->resolved_texture_indices.reset(it->second.index);
         impl_->stale_resolve_scale.erase(it->second.index);
+        impl_->own_resolve_scale.erase(it->second.index);
         impl_->released_texture_indices.push_back(it->second.index);
         it = impl_->resolved_own.erase(it);
     }
@@ -2585,7 +2622,8 @@ uint32_t NativeRenderer::sampler(const FetchWords& words) {
     if (auto found = impl_->sampler_indices.find(key); found != impl_->sampler_indices.end()) return found->second;
     const uint32_t index = uint32_t(impl_->sampler_objects.size());
     if (index >= sampler_capacity) unsupported(index, "native sampler descriptor capacity exhausted");
-    const auto desc = fetch_sampler(words, mips);
+    static const uint32_t anisotropy = device_anisotropy(impl_->graphics);
+    const auto desc = fetch_sampler(words, mips, anisotropy);
     if (mips && index < 64)
         std::cerr << "NATIVE_SAMPLER index=" << index << " mag=" << ((words[3] >> 19) & 3) << " min="
                   << ((words[3] >> 21) & 3) << " mip_filter=" << ((words[3] >> 23) & 3) << " aniso="

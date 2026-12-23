@@ -135,5 +135,11 @@ extern bool depth_texture_placeholder;
 // `mips` (textures carry their mip chains, unless SFR_TEXTURE_MIPS=0), also the mip
 // LOD bias of w4 and its min mip as the lowest LOD (its max mip is the
 // texture's level count), and the base map mip filter (2) samples min mip only.
-plume::RenderSamplerDesc fetch_sampler(const FetchWords& words, bool mips = false);
+// `anisotropy` (the launcher's Anisotropic filtering, SFR_ANISOTROPY: 2, 4, 8
+// or 16; 0 or 1 is off) is forced on samplers whose min and mag filters are
+// both linear, which the title never asks for; point filters and base maps
+// keep the title's sampler.
+plume::RenderSamplerDesc fetch_sampler(const FetchWords& words, bool mips = false, uint32_t anisotropy = 0);
+// SFR_ANISOTROPY, read once: 0 when unset or not one of 2, 4, 8 and 16.
+uint32_t anisotropy_level();
 }

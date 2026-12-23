@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #if defined(_M_X64) || defined(__x86_64__)
@@ -751,7 +752,16 @@ plume::RenderFilter filter(uint32_t value) {
 }
 }
 
-plume::RenderSamplerDesc fetch_sampler(const FetchWords& words, bool mips) {
+uint32_t anisotropy_level() {
+    static const uint32_t level = [] {
+        const char* text = std::getenv("SFR_ANISOTROPY");
+        const uint32_t value = text ? uint32_t(std::strtoul(text, nullptr, 10)) : 0;
+        return value == 2 || value == 4 || value == 8 || value == 16 ? value : 0u;
+    }();
+    return level;
+}
+
+plume::RenderSamplerDesc fetch_sampler(const FetchWords& words, bool mips, uint32_t anisotropy) {
     plume::RenderSamplerDesc desc;
     desc.addressU = address_mode((words[0] >> 10) & 7);
     desc.addressV = address_mode((words[0] >> 13) & 7);
@@ -761,6 +771,11 @@ plume::RenderSamplerDesc fetch_sampler(const FetchWords& words, bool mips) {
     desc.mipmapMode = ((words[3] >> 23) & 3) == 1 ? plume::RenderMipmapMode::LINEAR : plume::RenderMipmapMode::NEAREST;
     desc.maxAnisotropy = 1;
     desc.anisotropyEnabled = false;
+    if (anisotropy >= 2 && desc.minFilter == plume::RenderFilter::LINEAR && desc.magFilter == plume::RenderFilter::LINEAR &&
+        ((words[3] >> 23) & 3) != 2) {
+        desc.anisotropyEnabled = true;
+        desc.maxAnisotropy = (std::min)(anisotropy, 16u);
+    }
     if (mips) {
         // w4: mip_min_level [2:5] and lod_bias [12:21] (signed, 1/32 steps).
         // mip_max_level [6:9] needs no clamp: the texture is created with

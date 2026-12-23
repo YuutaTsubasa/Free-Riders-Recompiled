@@ -435,7 +435,7 @@ The launcher groups settings by what you want to change:
 | Category | Settings |
 | --- | --- |
 | General | Launcher, game and voice languages, movies, update check, restore defaults |
-| Graphics | Display mode (Borderless or Windowed; Borderless by default), window size, aspect ratio and UI alignment, backend, Render Size, VSync, expandable performance options |
+| Graphics | Display mode (Borderless or Windowed; Borderless by default), window size, aspect ratio and UI alignment, backend, Render Size, anisotropic filtering, shadow resolution, motion blur, VSync, expandable performance options |
 | Sound | Game volume and launcher sounds |
 | Controls | Each player's input source and controller, button/key bindings, Android touch and tilt |
 | Motion input | Kinect/webcam mode, device and preview, mirror, skeleton debug, voice commands |
@@ -454,7 +454,13 @@ from 0.25x to 3.0x in steps of 0.25x: 1.0x renders at exactly the window or
 desktop resolution, lower values reduce GPU load, higher values supersample.
 **Sharp scaling** (off by default) enlarges a picture smaller than the window
 by repeating its pixels instead of smoothing them; a supersampled picture is
-still averaged down. Changes to game settings apply on the next game launch.
+still averaged down. Three quality options follow, each keeping the game's own
+look by default: **Anisotropic filtering** (Off, 2x to 16x) keeps the road and
+walls sharp where they stretch into the distance; **Shadow resolution**
+(Follow Render Size, 1x, 2x or 4x) draws the shadow map at that multiple of its
+768 x 768 whatever Render Size is; **Motion blur** (on) is the radial blur
+around the screen at high speed. Changes to game settings apply on the next
+game launch.
 
 **Achievements** lists every achievement with its icon, name, description and
 gamerscore, and the date each was unlocked, plus the totals (for example
