@@ -706,8 +706,7 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
      "notifications drawn over it. Taking one doesn't slow the game down.",
      "以渲染尺寸儲存遊戲畫面，不含觸控按鈕、幀率顯示和疊在上面的通知。截圖不會讓遊戲變慢。"},
     {"Screenshot key", "截圖按鍵"},
-    {"Press it during the game to save a screenshot. Print Screen is left to Windows.",
-     "在遊戲中按下就會存一張截圖。Print Screen 鍵留給 Windows 使用。"},
+    {"Press it during the game to save a screenshot.", "在遊戲中按下就會存一張截圖。"},
     {"That key is already used by a player's controls.", "這個鍵已經是玩家的操作按鍵。"},
     {"Controller's Share button", "手把的分享鍵"},
     {"An Xbox Series controller's Share button, a Switch controller's Capture button or a PlayStation 5 "
