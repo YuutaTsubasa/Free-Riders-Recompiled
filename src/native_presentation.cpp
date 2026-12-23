@@ -1326,9 +1326,11 @@ struct NativePresentation::Impl {
     uint32_t pace_flip_count = 0;
     bool pace_flip_holding = false;
     // Whether the statistics follow the Presents (the images flip directly):
-    // of the Presents in each half second, at least 3 in 4 seen flipping. A
-    // composed window's statistics succeed too, but move a few times a
-    // second: holding a Present for them waited out every refresh there.
+    // in each half second, at least 1 in 4 Presents seen flipping on its own
+    // (the count one up since the last look). A composed window's statistics
+    // succeed too, but jump several Presents at a time, a refresh or two
+    // late: holding a Present for them waited out every refresh there
+    // (measured: on their own in 40% or more directly, 6% at most composed).
     double pace_direct_at = 0;
     uint32_t pace_direct_presents = 0, pace_direct_flips = 0;
     bool pace_direct = false;
@@ -3598,16 +3600,13 @@ void NativePresentation::Impl::pace_sample_clock() {
     DXGI_FRAME_STATISTICS stats{};
     if (SUCCEEDED(chain->GetFrameStatistics(&stats)) && stats.PresentCount) {
         if (stats.PresentCount != pace_flip_count) {
-            // Several at once (statistics looked at late) count as the
-            // Presents they are; a jump is one look.
-            const uint32_t step = stats.PresentCount - pace_flip_count;
-            pace_direct_flips += pace_flip_count && step < 8 ? step : 1;
+            if (pace_flip_count && stats.PresentCount == pace_flip_count + 1) ++pace_direct_flips;
             pace_flip_count = stats.PresentCount;
         }
         pacing_probe->flip(stats.PresentCount, double(stats.SyncQPCTime.QuadPart) / qpc, stats.SyncRefreshCount);
     }
     if (now - pace_direct_at >= 0.5) {
-        pace_direct = pace_direct_presents >= 20 && pace_direct_flips * 4 >= pace_direct_presents * 3;
+        pace_direct = pace_direct_presents >= 20 && pace_direct_flips * 4 >= pace_direct_presents;
         pacing_probe->direct(pace_direct);
         pace_direct_at = now;
         pace_direct_presents = pace_direct_flips = 0;
