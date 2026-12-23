@@ -3,6 +3,7 @@
 #include "screenshot.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -39,7 +40,7 @@ std::vector<uint8_t> test_picture(uint32_t width, uint32_t height) {
 }
 
 void deflate_round_trips() {
-    for (const std::string text : {std::string(), std::string("a"), std::string("abcabcabcabcabcabcabc"),
+    for (const std::string& text : {std::string(), std::string("a"), std::string("abcabcabcabcabcabcabc"),
                                    std::string(100000, 'z'), std::string("hello, hello, hello world")}) {
         const std::vector<uint8_t> bytes(text.begin(), text.end());
         const std::vector<uint8_t> packed = sfr::deflate(bytes.data(), bytes.size());

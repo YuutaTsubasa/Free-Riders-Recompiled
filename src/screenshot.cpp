@@ -3,6 +3,7 @@
 #include "image_encode.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
