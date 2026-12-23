@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <deque>
 #include <iomanip>
+#include <mutex>
 
 namespace sfr::pacing {
 bool present_enabled() {
@@ -31,7 +32,11 @@ PaceSlot from_driver(const PacingDriver::Slot& slot) { return {slot.t, slot.targ
 
 struct PacingProbe::State {
     PacingDriver driver_;
-    double logged_hz_ = -1;
+    double logged_hz_ = -1, reported_hz_ = -1;
+    // The rate: the guest's thread reports the mode and the composition
+    // clock's vblank (display, vblank), the present thread every look at that
+    // clock (composition). Each may change the rate and its clock.
+    std::mutex rate_mutex_;
     // Since the last report (every 5 s of racing).
     double window_start_ = 0;
     PacingDriver::Counters counters_at_start_{};
@@ -52,6 +57,7 @@ struct PacingProbe::State {
     double last_call_ = 0;
     struct Shown {
         uint64_t blends = 0, reals = 0, dropped = 0, late_calls = 0, flips = 0, flips_late = 0;
+        uint64_t flip_held = 0, direct = 0, composed = 0;  // images held; half seconds of each kind of flip
         std::array<uint64_t, 3> gaps{};  // refreshes between two consecutive flips: 1, 2, 3 or more
         std::vector<double> calls, flip_late, blocked;
     } shown_;
@@ -63,7 +69,10 @@ struct PacingProbe::State {
 
 PacingProbe::PacingProbe() : state_(std::make_unique<State>()) {}
 PacingProbe::~PacingProbe() = default;
-void PacingProbe::display(double hz, std::ostream& log) { state_->display(hz, log); }
+void PacingProbe::display(double hz, std::ostream& log) {
+    std::lock_guard lock(state_->rate_mutex_);
+    state_->display(hz, log);
+}
 void PacingProbe::arrive(double now, uint64_t frame, bool racing, std::ostream& log) { state_->arrive(now, frame, racing, log); }
 uint32_t PacingProbe::planned_blends() const { return state_->last_blends_; }
 
@@ -94,7 +103,10 @@ void PacingProbe::blend_cost(double seconds) { state_->driver_.blend_cost(second
 void PacingProbe::image_cost(double seconds) { state_->driver_.image_cost(seconds); }
 void PacingProbe::patch_cost(double seconds) { state_->driver_.patch_cost(seconds); }
 void PacingProbe::real_submitted(double now) { state_->driver_.real_submitted(now); }
-void PacingProbe::vblank(double period, double last) { state_->driver_.vblank(period, last); }
+void PacingProbe::vblank(double period, double last) {
+    std::lock_guard lock(state_->rate_mutex_);
+    state_->driver_.vblank(period, last);
+}
 
 void PacingProbe::enqueue(uint32_t image, uint64_t frame, const PaceSlot& slot) {
     PaceEntry entry;
@@ -179,6 +191,16 @@ void PacingProbe::flip(uint32_t count, double at, uint64_t refresh) {
     s.last_flip_refresh_ = refresh;
 }
 
+void PacingProbe::composition(double last, bool direct) {
+    std::lock_guard lock(state_->rate_mutex_);
+    state_->driver_.composition(last, direct);
+}
+uint32_t PacingProbe::flip_lag() const { return state_->driver_.flip_lag(); }
+void PacingProbe::flip_held() { ++state_->shown_.flip_held; }
+void PacingProbe::direct(bool flips_directly) {
+    ++(flips_directly ? state_->shown_.direct : state_->shown_.composed);
+}
+
 void PacingProbe::State::display(double hz, std::ostream& log) {
     // SFR_INTERP_PACING_HZ=<rate>: plan as for a display of that rate (his
     // CORE_LIVE_REFRESH_HZ), to see a faster screen's plan on this one.
@@ -188,7 +210,13 @@ void PacingProbe::State::display(double hz, std::ostream& log) {
     }();
     if (forced > 0 && !presenting_) hz = forced;
     if (!(hz > 0)) return;
-    driver_.display(hz, forced > 0 && !presenting_ ? PacingDriver::Source::forced : PacingDriver::Source::reported);
+    // Only when the reported mode changes (his pace_poll): the composition
+    // clock may have found that images leave at another rate meanwhile.
+    if (std::abs(hz - reported_hz_) > 0.001 * hz) {
+        reported_hz_ = hz;
+        driver_.display(hz, forced > 0 && !presenting_ ? PacingDriver::Source::forced : PacingDriver::Source::reported);
+    }
+    hz = driver_.refresh_hz();
     if (std::abs(hz - logged_hz_) <= 0.01 * hz) return;
     logged_hz_ = hz;
     log << "INTERP_PACING_DISPLAY hz=" << std::fixed << std::setprecision(3) << hz << std::defaultfloat
@@ -293,7 +321,9 @@ void PacingProbe::State::report_present(double now, std::ostream& log) {
         << " real_ms_p90=" << ms(driver_.real_p90())
         << " flips=" << shown.flips << " flip_late_p50=" << flip[0] << " p90=" << flip[1]
         << " flips_late=" << shown.flips_late << " gap1=" << shown.gaps[0] << " gap2=" << shown.gaps[1]
-        << " gap3=" << shown.gaps[2] << std::defaultfloat << " reanchors=" << (c.reanchors - a.reanchors) << '\n';
+        << " gap3=" << shown.gaps[2] << " flip_lag=" << driver_.flip_lag() << " flip_held=" << shown.flip_held
+        << " direct=" << shown.direct << " composed=" << shown.composed
+        << std::defaultfloat << " reanchors=" << (c.reanchors - a.reanchors) << '\n';
     window_start_ = now;
     counters_at_start_ = c;
     frames_ = 0;

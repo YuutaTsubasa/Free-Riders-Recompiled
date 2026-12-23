@@ -1320,6 +1320,34 @@ struct NativePresentation::Impl {
     bool pace_room();
     bool pace_token = false;
     double pace_last_present = 0;
+    // His pace_sample_clock and pace_flip_pending (D3D12): the swap chain's
+    // flips and the composition clock, looked at on every flush.
+    double pace_clock_at = 0;
+    uint32_t pace_flip_count = 0;
+    bool pace_flip_holding = false;
+    // Whether the statistics follow the Presents (the images flip directly):
+    // in each half second, at least 1 in 4 Presents seen flipping on its own
+    // (the count one up since the last look). A composed window's statistics
+    // succeed too, but jump several Presents at a time, a refresh or two
+    // late: holding a Present for them waited out every refresh there
+    // (measured: on their own in 40% or more directly, 6% at most composed).
+    double pace_direct_at = 0;
+    uint32_t pace_direct_presents = 0, pace_direct_flips = 0;
+    bool pace_direct = false;
+    void pace_sample_clock();
+    bool pace_flip_pending();
+    // SFR_INTERP_FLIP_PENDING=1: hold a Present behind one not flipped yet
+    // (pace_flip_pending). Off: our Presents use sync interval 0, which shows
+    // the newest finished image at each refresh, so one late flip does not
+    // keep the next ones late; measured, the hold made Presents late and
+    // dropped images (docs/frame-interpolation.md, step 9).
+    static bool flip_pending_enabled() {
+        static const bool enabled = [] {
+            const char* text = std::getenv("SFR_INTERP_FLIP_PENDING");
+            return text && *text == '1';
+        }();
+        return enabled;
+    }
     void pace_show(const sfr::pacing::PaceEntry& entry);
     uint32_t pace_take_image();
     void pace_free(uint32_t image);
@@ -3423,6 +3451,7 @@ void NativePresentation::Impl::pace_tick() {
 
 void NativePresentation::Impl::pace_flush() {
     if (!pacing_probe) return;
+    pace_sample_clock();
     sfr::pacing::PaceEntry entry;
     bool no_room = false;
     for (;;) {
@@ -3439,6 +3468,16 @@ void NativePresentation::Impl::pace_flush() {
             no_room = true;
             break;
         }
+        // SFR_INTERP_FLIP_PENDING=1: the Present before it has not flipped
+        // yet (with his sync interval 1 this one would queue behind it and
+        // stay a refresh late). It waits, or gives way to the next image
+        // when its refresh goes.
+        if (pace_flip_pending()) {
+            if (!std::exchange(pace_flip_holding, true)) pacing_probe->flip_held();
+            no_room = true;
+            break;
+        }
+        pace_flip_holding = false;
         turn = pacing_probe->turn(now, entry, true);
         if (turn == sfr::pacing::PaceTurn::drop) pace_free(entry.image);
         else if (turn == sfr::pacing::PaceTurn::show) pace_show(entry);
@@ -3524,6 +3563,7 @@ void NativePresentation::Impl::pace_show(const sfr::pacing::PaceEntry& entry) {
     const double returned = pace_seconds();
     pace_token = false;
     pace_last_present = returned;
+    if (presented) ++pace_direct_presents;
     if (!presented) {
         pacing_probe->slot_lost();
         resize_swap_chain = true;
@@ -3541,6 +3581,66 @@ void NativePresentation::Impl::pace_show(const sfr::pacing::PaceEntry& entry) {
             pacing_probe->flip(stats.PresentCount, double(stats.SyncQPCTime.QuadPart) / double(frequency.QuadPart),
                                stats.SyncRefreshCount);
     }
+#endif
+}
+
+// His pace_sample_clock: what the swap chain's statistics say reached the
+// screen (moving only while its images flip directly), and the composition
+// clock, whose rate is what a composed window's images really leave at.
+void NativePresentation::Impl::pace_sample_clock() {
+#ifdef _WIN32
+    if (graphics->backend() != GraphicsBackend::d3d12 || !swap_chain) return;
+    const double now = pace_seconds();
+    if (now - pace_clock_at < 0.001) return;
+    pace_clock_at = now;
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return;
+    const double qpc = double(frequency.QuadPart);
+    auto* chain = static_cast<plume::D3D12SwapChain*>(swap_chain.get())->d3d;
+    DXGI_FRAME_STATISTICS stats{};
+    if (SUCCEEDED(chain->GetFrameStatistics(&stats)) && stats.PresentCount) {
+        if (stats.PresentCount != pace_flip_count) {
+            if (pace_flip_count && stats.PresentCount == pace_flip_count + 1) ++pace_direct_flips;
+            pace_flip_count = stats.PresentCount;
+        }
+        pacing_probe->flip(stats.PresentCount, double(stats.SyncQPCTime.QuadPart) / qpc, stats.SyncRefreshCount);
+    }
+    if (now - pace_direct_at >= 0.5) {
+        pace_direct = pace_direct_presents >= 20 && pace_direct_flips * 4 >= pace_direct_presents;
+        pacing_probe->direct(pace_direct);
+        pace_direct_at = now;
+        pace_direct_presents = pace_direct_flips = 0;
+    }
+    DWM_TIMING_INFO timing{};
+    timing.cbSize = sizeof timing;
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod)
+        pacing_probe->composition(double(timing.qpcVBlank) / qpc, pace_direct);
+#endif
+}
+
+// His pace_flip_pending: a Present's credit comes back when it leaves for the
+// display, not when it is on screen. Only a swap chain whose images flip
+// directly says when that is (pace_direct); there a Present sent behind one
+// that missed its refresh would stay a refresh late for good. So a due
+// Present waits while more than flip_lag of the ones before it are still to
+// flip (shortly after the last Present only: one long gone has flipped, or
+// never says).
+bool NativePresentation::Impl::pace_flip_pending() {
+#ifdef _WIN32
+    if (!flip_pending_enabled() || !pace_direct || graphics->backend() != GraphicsBackend::d3d12 || !swap_chain ||
+        pace_last_present <= 0)
+        return false;
+    const double hz = pacing_probe->refresh_hz();
+    const uint32_t lag = pacing_probe->flip_lag();
+    if (!(hz > 0) || pace_seconds() - pace_last_present > (2.5 + lag) / hz) return false;
+    auto* chain = static_cast<plume::D3D12SwapChain*>(swap_chain.get())->d3d;
+    DXGI_FRAME_STATISTICS stats{};
+    UINT last = 0;
+    if (FAILED(chain->GetFrameStatistics(&stats)) || !stats.PresentCount || FAILED(chain->GetLastPresentCount(&last)))
+        return false;
+    return stats.PresentCount + lag < last;
+#else
+    return false;
 #endif
 }
 
