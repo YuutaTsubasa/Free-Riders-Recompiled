@@ -28,6 +28,10 @@ long:
 With the driver cache from an earlier start, preparation took 0.34 s
 (Direct3D 12) and 0.18 s (Vulkan).
 
+Since 2026-12-23 the lists cover every course (661 Direct3D 12 and 643 Vulkan
+pipelines). On the same desktop, with eight threads and empty driver caches,
+the first start then took 3.3 s (Direct3D 12) and 2.8 s (Vulkan).
+
 On an AYN Thor (Android, Vulkan, 8 threads, so 4 by default) with a new
 pipeline cache, the first start took 5.2 s instead of 8.0 s, and the game
 used about 35 MB more memory at the end of preparation.
@@ -67,6 +71,25 @@ Without preparation, the same race created about 250 pipelines and had 14
 the lists. They caused 4 frames over 33 ms, the longest 0.27 s on Direct3D 12
 and 0.30 s on Vulkan, and were recorded for the next start. The remaining
 frames over 33 ms at the start of a race come from texture uploads.
+
+Since 2026-12-23 the lists hold every course of both World Grand Prix cups
+(data/pipeline-manifests/README.md). On a cold start, the first four courses
+of the Standard Cup (Sonic, default board) with the earlier lists had this
+many frames over 33 ms caused by pipelines; with the new lists there were none,
+and no pipeline was created during the races:
+
+| Course | Direct3D 12 before | after | Vulkan before | after |
+| --- | --- | --- | --- | --- |
+| 1 | 0 (0 created) | 0 (0) | 0 (3 created) | 0 (0) |
+| 2 | 6 (17), longest 113 ms | 0 (0) | 7 (16), longest 122 ms | 0 (0) |
+| 3 | 5 (9), longest 115 ms | 0 (0) | 4 (18), longest 392 ms | 0 (0) |
+| 4 | 0 (18) | 0 (0) | 0 (0) | 0 (0) |
+
+Over the whole cups with the earlier lists, Direct3D 12 had 20 such frames in
+the Standard Cup (courses 1 to 7) and 20 in the Expert Cup, Vulkan 22 and 21;
+the longest took 0.6 s (Expert, course 1). Tails on the bike, which the
+Standard Cup was not recorded with, also created no pipeline on those four
+courses (Direct3D 12).
 
 For recording, use the exact release shader pack and run representative scenes.
 After a normal exit copy the corresponding learned manifest beside that pack
