@@ -26,6 +26,7 @@
 #include "touch_controls.h"
 #include "title_stats.h"
 #include "motion_trace.h"
+#include "menu_cursor.h"
 #include <bit>
 #include <algorithm>
 #include <array>
@@ -41,6 +42,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <random>
 #include <utility>
 #include <string_view>
 
@@ -317,6 +319,14 @@ template<class F> void for_each_menu_button(sfr::GuestMemory& memory, uint32_t m
 uint32_t menu_manager=0;        // last manager whose update ran
 uint64_t menu_manager_frame=0;  // input update count at that time
 uint64_t input_frames=0;
+// The menu cursor (menu_cursor_update): bit 63 while a mouse or finger points
+// it (the emulated hand is where it points), x and y in 1/16 px.
+std::atomic<uint64_t> pointer_cursor{0};
+uint64_t pack_point(float x, float y) {
+    return (uint64_t(1)<<63)|(uint64_t(std::lround(std::clamp(x,0.0f,1280.0f)*16))<<24)|
+           uint64_t(std::lround(std::clamp(y,0.0f,720.0f)*16));
+}
+std::array<float,2> unpack_point(uint64_t v) { return {float((v>>24)&0xFFFFFF)/16,float(v&0xFFFFFF)/16}; }
 uint64_t menu_page_frame=0;  // input update count when the first player last had a menu page
 uint32_t menu_page_now=0;  // the first player's menu page at menu_page_frame
 std::atomic<const char*> said_soon{nullptr};  // sfr::nui_say_soon
@@ -839,6 +849,8 @@ SFR_INPUT_HOOK(sub_827707B0) {
                 cost.clear();
             }
         }
+        // The sensor's players own the menu cursor: a mouse does not move it.
+        pointer_cursor.store(0,std::memory_order_relaxed);
         ctx.r3.u64=0;
         return;
     }
@@ -976,6 +988,24 @@ SFR_INPUT_HOOK(sub_827707B0) {
     {
         static uint32_t applied_serial=0, last_page=0;
         static bool last_dialog=false;
+        // SFR_TEST_POINTER="<input update>@<x>,<y>;..." (game pixels): the
+        // mouse moved there at that input update, for measuring the cursor.
+        static const std::vector<std::array<float,3>> pointer_script=[] {
+            std::vector<std::array<float,3>> steps;
+            const char* text=std::getenv("SFR_TEST_POINTER");
+            for(std::string_view rest=text?text:""; !rest.empty();) {
+                const size_t end=rest.find(';');
+                const std::string item(rest.substr(0,end));
+                rest=end==std::string_view::npos?std::string_view{}:rest.substr(end+1);
+                float at=0,x=0,y=0;
+                if(std::sscanf(item.c_str(),"%f@%f,%f",&at,&x,&y)==3) steps.push_back({at,x,y});
+            }
+            if(!steps.empty()) std::cerr << "NUI_TEST_POINTER steps=" << steps.size() << '\n';
+            return steps;
+        }();
+        static size_t pointer_step=0;  // the skeleton is asked for every other input update
+        for(; pointer_step<pointer_script.size() && uint64_t(pointer_script[pointer_step][0])<=input_frames; ++pointer_step)
+            sfr::publish_pointer(pointer_script[pointer_step][1]/1280.0f,pointer_script[pointer_step][2]/720.0f);
         const sfr::PointerTarget pointer=sfr::pointer_target();
         auto& pointed=player_routing.reversed()?second_skeleton:skeleton;
         // A choice made by pointing changes the page or opens or closes a
@@ -1011,6 +1041,12 @@ SFR_INPUT_HOOK(sub_827707B0) {
                               << " frame=" << input_frames << '\n';
             }
         }
+        // While the hand is where the pointer put it (a stick move or a park
+        // ends that), the cursor update may put the cursor there at once:
+        // the first player's, so not while the players are swapped.
+        pointer_cursor.store(!racing && !use_camera && !hand_seek.button && !player_routing.reversed() &&
+                             pointed.pointed() && pointer.serial
+                             ? pack_point(pointer.x*1280.0f,pointer.y*720.0f) : 0,std::memory_order_relaxed);
     }
     if(was_reversed!=player_routing.reversed())
         std::cerr << "NUI_PLAYER_ROUTING first_tracking_id=" << (player_routing.reversed()?2:1)
@@ -1040,6 +1076,22 @@ SFR_INPUT_HOOK(sub_827707B0) {
     // Submit exactly one source for logical P1; never change slot identities.
     player_routing.write_slots(memory,frame,skeleton,second_skeleton,second.has_value(),
                                use_camera?&camera_joints:nullptr);
+    // SFR_TEST_HAND_NOISE_MM=<sigma>: the pads' emulated right hand shakes
+    // like a sensor's (normal noise, that many millimetres a side) in the
+    // menus, for measuring the menu cursor's steadiness (menu_cursor.h).
+    static const float hand_noise=[] { const char* t=std::getenv("SFR_TEST_HAND_NOISE_MM"); return t?float(std::atof(t))/1000.0f:0.0f; }();
+    if(hand_noise>0.0f && !racing && !use_camera) {
+        static std::mt19937 noise_random(12345);
+        std::normal_distribution<float> shake(0.0f,hand_noise);
+        const uint64_t data=uint64_t(frame)+sfr::nui_skeleton_data_offset+(player_routing.reversed()?sfr::nui_skeleton_data_size:0);
+        for(const uint32_t joint : {sfr::nui_joint::wrist_right,sfr::nui_joint::hand_right}) {
+            const uint64_t at=data+32+16*joint;
+            static float dx=0,dy=0;  // the wrist's shake, and the hand's with it
+            if(joint==sfr::nui_joint::wrist_right) { dx=shake(noise_random); dy=shake(noise_random); }
+            memory.store<uint32_t>(at,std::bit_cast<uint32_t>(std::bit_cast<float>(memory.load<uint32_t>(at))+dx));
+            memory.store<uint32_t>(at+4,std::bit_cast<uint32_t>(std::bit_cast<float>(memory.load<uint32_t>(at+4))+dy));
+        }
+    }
     // Numeric-only race diagnostics: the exact submitted P1 joints, never
     // camera pixels. Pair with SFR_RACE_BODY_DUMP to inspect guest processing.
     static const bool race_trace=sfr::motion_trace_enabled();
@@ -1691,6 +1743,156 @@ SFR_MENU_HOOK(sub_824560A8) {
     } catch(const std::exception& error) {
         std::cerr<<"NUI_CURSOR_TRACE unreadable="<<error.what()<<'\n';
     }
+}
+
+// The first player's menu cursor: knuckleslee's mouse and Kinect cursor
+// smoothing (PR #467; menu_cursor.h). The right hand's cursor is
+// [[manager+96]+112] + 116: +40/+44 where the buttons are hit, +80/+84 the
+// title's eased point (its hand packet's, each update), +100 the state, and
+// the +12 object's +88/+92 the whole-pixel point the orb is drawn at.
+namespace {
+// Bit 63 while the orb is ours: the trail is drawn at it (8244BCB8), for
+// that cursor object (orb_hands) only.
+std::atomic<uint64_t> orb_drawn{0};
+std::atomic<uint32_t> orb_hands{0};
+std::optional<float> cursor_smoothing(const char* name, const char* told) {
+    const auto v=sfr::menu_cursor::parse_smoothing(std::getenv(name));
+    std::cerr << "NUI_MENU_CURSOR " << told << '=' << (v?std::to_string(int(*v)):std::string("game")) << '\n';
+    return v;
+}
+const std::optional<float>& mouse_cursor_smoothing() {
+    static const std::optional<float> value=cursor_smoothing("SFR_MOUSE_CURSOR_SMOOTHING","mouse");
+    return value;
+}
+const std::optional<float>& body_cursor_smoothing() {
+    static const std::optional<float> value=cursor_smoothing("SFR_BODY_CURSOR_SMOOTHING","body");
+    return value;
+}
+bool menu_cursor_trace() {
+    static const bool on=[] { const char* t=std::getenv("SFR_MENU_CURSOR_TRACE"); return t && *t=='1'; }();
+    return on;
+}
+struct MenuOrb { bool valid=false; float x=0,y=0; uint64_t input=~0ull; uint32_t hands=0; };
+MenuOrb menu_orb;
+
+void store_point(sfr::GuestMemory& memory, uint64_t at, float x, float y) {
+    memory.store<uint32_t>(at,std::bit_cast<uint32_t>(x));
+    memory.store<uint32_t>(at+4,std::bit_cast<uint32_t>(y));
+}
+
+// After the title's update of the first player's right-hand cursor.
+void menu_cursor_update(uint32_t manager) {
+    auto& memory=*sfr::active_memory;
+    const auto word=[&](uint64_t at) { return memory.readable(at,4) ? memory.load<uint32_t>(at) : 0u; };
+    const auto number=[&](uint64_t at) { return std::bit_cast<float>(word(at)); };
+    const uint32_t owner=word(uint64_t(manager)+96), hands=owner ? word(uint64_t(owner)+112) : 0;
+    const uint64_t cursor=hands ? uint64_t(hands)+116 : 0;
+    const uint32_t ui=cursor && memory.readable(cursor+84,4) ? word(cursor+12) : 0;
+    if (!ui || !memory.readable(uint64_t(ui)+88,8)) {
+        menu_orb.valid=false;
+        orb_drawn.store(0,std::memory_order_relaxed);
+        return;
+    }
+    const uint64_t pointed=pointer_cursor.load(std::memory_order_relaxed);
+    const auto& smoothing=mouse_cursor_smoothing();
+    const bool pointing=(pointed>>63) && smoothing.has_value();
+    // A body (a camera's or a Kinect's; the pads' emulated hand only under
+    // SFR_TEST_HAND_NOISE_MM, for measuring) moves the cursor. The point
+    // straight from the joints is the title's own, before its easing: the
+    // first player's right-hand packet P (input object [83E52FB8] + 48 +
+    // 400, docs/kinect-sensor.md "選單游標的公式") has it at P+96/+100, and
+    // eases P+80/+84 after it by 0.065 a frame (82196FCC).
+    std::optional<std::array<float,2>> joints;
+    const auto& body_smoothing=body_cursor_smoothing();
+    static const bool pads_too=std::getenv("SFR_TEST_HAND_NOISE_MM")!=nullptr;
+    const bool body=sfr::nui_body_from_sensor() || sfr::camera_motion_active() || pads_too;
+    const uint32_t input_object=word(0x83E52FB8);
+    const uint64_t packet=input_object ? uint64_t(input_object)+48+400 : 0;
+    if (!pointing && body && body_smoothing && packet && memory.readable(packet+96,8))
+        joints=std::array<float,2>{std::clamp(number(packet+96),0.0f,1256.0f),std::clamp(number(packet+100),0.0f,708.0f)};
+    // The title's state +100: 0 a cursor shown and moving (a hidden or
+    // waking one is left to the title).
+    const bool shown=word(cursor+100)==0;
+    const std::array<float,2> game{number(cursor+80),number(cursor+84)};
+    std::array<float,2> target=game;
+    const char* mode="game";
+    if (shown && pointing) {
+        target=unpack_point(pointed);
+        target[1]=(std::min)(target[1],708.0f);
+        // The buttons answer the pointer at once. (+80 too, as PR #467 does;
+        // the title works it out again from its own each update.)
+        store_point(memory,cursor+40,target[0],target[1]);
+        store_point(memory,cursor+80,target[0],target[1]);
+        mode="mouse";
+    } else if (shown && joints) {
+        target=*joints;
+        mode="joints";
+    } else {
+        menu_orb.valid=false;
+        orb_drawn.store(0,std::memory_order_relaxed);
+        if (menu_cursor_trace())
+            std::cerr << "NUI_MENU_CURSOR_TRACE frame=" << input_frames << " present=" << sfr::present_count.load()
+                      << " mode=game state=" << word(cursor+100) << " hit=" << number(cursor+40) << ',' << number(cursor+44)
+                      << " raw=" << (packet ? number(packet+96) : 0.0f) << ',' << (packet ? number(packet+100) : 0.0f)
+                      << " eased=" << (packet ? number(packet+80) : 0.0f) << ',' << (packet ? number(packet+84) : 0.0f)
+                      << " orb=" << int32_t(word(uint64_t(ui)+88)) << ',' << int32_t(word(uint64_t(ui)+92)) << '\n';
+        return;
+    }
+    if (!menu_orb.valid || menu_orb.hands!=hands)
+        menu_orb={true,float(int32_t(word(uint64_t(ui)+88))),float(int32_t(word(uint64_t(ui)+92))),~0ull,hands};
+    // One easing step an input update (82494658), however often this runs.
+    const uint64_t input=input_frames;
+    if (input!=menu_orb.input) {
+        const float step=sfr::menu_cursor::smoothing_step(pointing ? *smoothing : *body_smoothing);
+        menu_orb.x+=(target[0]-menu_orb.x)*step;
+        menu_orb.y+=(target[1]-menu_orb.y)*step;
+        menu_orb.input=input;
+    }
+    // A body's buttons are hit where its cursor is drawn.
+    if (!pointing) {
+        store_point(memory,cursor+40,menu_orb.x,menu_orb.y);
+        store_point(memory,cursor+80,menu_orb.x,menu_orb.y);
+    }
+    memory.store<uint32_t>(uint64_t(ui)+88,uint32_t(int32_t(std::lround(menu_orb.x))));
+    memory.store<uint32_t>(uint64_t(ui)+92,uint32_t(int32_t(std::lround(menu_orb.y))));
+    orb_hands.store(hands,std::memory_order_relaxed);
+    orb_drawn.store(pack_point(menu_orb.x,menu_orb.y),std::memory_order_relaxed);
+    if (menu_cursor_trace())
+        std::cerr << "NUI_MENU_CURSOR_TRACE frame=" << input_frames << " present=" << sfr::present_count.load()
+                  << " mode=" << mode << " target=" << target[0] << ',' << target[1] << " game=" << game[0] << ',' << game[1]
+                  << " hit=" << number(cursor+40) << ',' << number(cursor+44) << " orb=" << menu_orb.x << ',' << menu_orb.y << '\n';
+}
+}
+
+PPC_FUNC_IMPL(__imp__sub_82455EB8);
+// The cursor update (from 824560A8): each hand's cursor takes the title's
+// eased point. Then the first player's right hand may be put where the
+// pointer or the joints say (menu_cursor_update). Its own manager (r3), not
+// the last menu page's: the race's pause menu has another.
+SFR_MENU_HOOK(sub_82455EB8) {
+    sfr::enter_function(ctx,"sub_82455EB8",0x82455EB8);
+    const uint32_t manager=ctx.r3.u32, player=ctx.r4.u32, hand=ctx.r5.u32;
+    __imp__sub_82455EB8(ctx,base);
+    if (player==0 && hand==1) menu_cursor_update(manager);
+}
+
+PPC_FUNC_IMPL(__imp__sub_8244BCB8);
+// The cursor's drawer (vtable 821A8B5C) puts the glowing trail at each hand's
+// +40/+44 and keeps it for the next frame's direction: while the first
+// player's orb is ours, that cursor's trail is put where the orb is, so it
+// follows the orb (the second player's cursor is left alone).
+SFR_MENU_HOOK(sub_8244BCB8) {
+    sfr::enter_function(ctx,"sub_8244BCB8",0x8244BCB8);
+    const uint64_t drawn=orb_drawn.load(std::memory_order_relaxed);
+    auto& memory=*sfr::active_memory;
+    if ((drawn>>63) && memory.readable(uint64_t(ctx.r3.u32)+36,4)) {
+        const uint32_t hands=memory.load<uint32_t>(uint64_t(ctx.r3.u32)+36);
+        if (hands && hands==orb_hands.load(std::memory_order_relaxed) && memory.readable(uint64_t(hands)+116+40,8)) {
+            const auto [x,y]=unpack_point(drawn);
+            store_point(memory,uint64_t(hands)+116+40,x,y);
+        }
+    }
+    __imp__sub_8244BCB8(ctx,base);
 }
 
 PPC_FUNC_IMPL(__imp__sub_824578F0);

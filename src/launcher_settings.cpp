@@ -40,6 +40,17 @@ void read_number(const std::string& text, uint32_t low, uint32_t high, uint32_t&
     if (error == std::errc() && end == text.data() + text.size() && value >= low && value <= high) out = value;
 }
 
+// A menu cursor's smoothing (menu_cursor.h): "game" (-1) or 0..100.
+void read_smoothing(const std::string& text, int32_t& out) {
+    uint32_t smoothing = 101;
+    read_number(text, 0, 100, smoothing);
+    if (text == "game") out = -1;
+    else if (smoothing <= 100) out = int32_t(smoothing);
+}
+std::string smoothing_text(int32_t smoothing) {
+    return smoothing < 0 ? std::string("game") : std::to_string((std::min)(smoothing, 100));
+}
+
 void read_flag(const std::string& text, bool& out) {
     if (text == "1" || text == "true") out = true;
     else if (text == "0" || text == "false") out = false;
@@ -183,6 +194,8 @@ LauncherSettings parse_launcher_settings(const std::string& text) {
         // key is ignored like any unknown one and not written again.
         else if (key == "menu_steady_radius") read_number(value, 0, 30, settings.menu_steady_radius);
         else if (key == "menu_steady_radius_v2") read_number(value, 0, 30, settings.menu_steady_radius_v2);
+        else if (key == "mouse_cursor_smoothing") read_smoothing(value, settings.mouse_cursor_smoothing);
+        else if (key == "body_cursor_smoothing") read_smoothing(value, settings.body_cursor_smoothing);
         else if (key == "kinect_v2_view" && (value == "fit" || value == "sensor" || value == "ideal"))
             settings.kinect_v2_view = value;
         else if (key == "kinect_v2_distance") read_number(value, 100, 400, settings.kinect_v2_distance);
@@ -298,6 +311,8 @@ std::string format_launcher_settings(const LauncherSettings& s) {
         << "camera_mirror=" << s.camera_mirror << '\n'
         << "menu_steady_radius=" << (std::min)(s.menu_steady_radius, 30u) << '\n'
         << "menu_steady_radius_v2=" << (std::min)(s.menu_steady_radius_v2, 30u) << '\n'
+        << "mouse_cursor_smoothing=" << smoothing_text(s.mouse_cursor_smoothing) << '\n'
+        << "body_cursor_smoothing=" << smoothing_text(s.body_cursor_smoothing) << '\n'
         << "kinect_v2_view=" << s.kinect_v2_view << '\n'
         << "kinect_v2_distance=" << s.kinect_v2_distance << '\n'
         << "kinect_v2_height=" << s.kinect_v2_height << '\n'
@@ -531,6 +546,10 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
         {"SFR_CAMERA_MIRROR", s.camera_mirror ? "1" : "0"},
         {"SFR_MENU_HAND_STEADY", menu_steady_for(s) ? "1" : "0"},
         {"SFR_MENU_STEADY_RADIUS", menu_steady_for(s) ? std::to_string((std::min)(menu_steady_for(s), 30u)) : ""},
+        // The menu cursor's response (menu_cursor.h): unset is the game's own.
+        {"SFR_MOUSE_CURSOR_SMOOTHING", s.mouse_cursor_smoothing < 0 ? "" : smoothing_text(s.mouse_cursor_smoothing)},
+        {"SFR_BODY_CURSOR_SMOOTHING",
+         s.camera == "off" || s.body_cursor_smoothing < 0 ? "" : smoothing_text(s.body_cursor_smoothing)},
         {"SFR_VOICE", s.voice ? "1" : ""},
         // The Kinect's indicators, hidden without a camera (Issue #274): all
         // of them, or with voice commands on all but the microphone bar.

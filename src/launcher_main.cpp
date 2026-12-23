@@ -113,6 +113,7 @@ enum Text {
     VoiceLabel, VoiceHint,
     KinectPreviewOpen, KinectPreviewClose, CameraPreviewOpen, CameraPreviewClose,
     CameraDebug, CameraDebugHint, MenuSteady, MenuSteadyHint, MenuSteadyOff,
+    MouseCursor, MouseCursorHint, CursorGameOwn, BodyCursor, BodyCursorHint,
     ImageDirectory, ImageDirectoryHint, AssetDirectory, AssetDirectoryHint, Browse, Found, Missing, FilesHint,
     SaveDirectory, SaveDirectoryHint, SaveFound, SaveNone, SaveDefault, SaveOpen,
     StartGame, Quit, Defaults,
@@ -292,6 +293,13 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"A hand held still on a button still wanders a few millimetres, and the cursor with it. In the menus, movement inside this circle is ignored, and it has no effect while racing; a larger number is steadier but a little stickier. 0 turns it off.",
      "手停在按鈕上時仍會晃動幾公釐，游標也跟著抖。在選單時，手在這個圓圈內的移動會被忽略，比賽中無效；數字越大越穩定，但會稍微黏手，設為0關閉。"},
     {"Off", "關閉"},
+    {"Menu cursor with a mouse or touch", "滑鼠／觸控的選單游標"},
+    {"With a mouse or a finger, the game's cursor glides toward the pointer and gets there a moment later. Choose a number to put the cursor right under the pointer instead; a higher number lets the glowing ball trail a little behind it for a softer look. \"Game's own\" keeps the original feel. Menus only.",
+     "用滑鼠或手指操作時，遊戲原本的游標會滑向指標，稍晚才到。選一個數字，游標就會直接停在指標下；數字越大，發光的球會稍微落後一點，看起來比較柔和。「遊戲原本」保持原來的手感。只在選單中有效。"},
+    {"Game's own", "遊戲原本"},
+    {"Menu cursor with your hand", "用手操作的選單游標"},
+    {"The game's cursor glides toward where your hand points and gets there a moment later. Choose a number to put the cursor where your hand points instead: 0 follows the hand at once (quickest, but every tremble shows), higher numbers glide more. \"Game's own\" keeps the original feel. The steadying circle above still applies. Menus only.",
+     "遊戲原本的游標會滑向手所指的位置，稍晚才到。選一個數字，游標就改成直接到手所指的位置：0 立刻跟上（最快，但每一點晃動都看得到），數字越大滑得越慢。「遊戲原本」保持原來的手感。上面的游標穩定圓圈仍然有效。只在選單中有效。"},
     {"Game code image", "遊戲程式映像"},
     {"The game's decoded code and data (complete.txt, image.bin).", "解碼後的遊戲程式與資料（complete.txt、image.bin）。"},
     {"Game data", "遊戲資料"},
@@ -3010,6 +3018,19 @@ struct Launcher {
         });
     }
 
+    // A menu cursor's smoothing (menu_cursor.h): the slider's first stop is
+    // the game's own cursor, then 0..100.
+    void cursor_smoothing_slider(const char* id, int32_t& value, float width) {
+        int smoothing = std::clamp(value, -1, 100);
+        char shown[32];
+        if (smoothing >= 0) std::snprintf(shown, sizeof shown, "%d", smoothing);
+        else std::snprintf(shown, sizeof shown, "%s", tr(CursorGameOwn));
+        ImGui::SetNextItemWidth(width);
+        bool moved = ImGui::SliderInt(id, &smoothing, -1, 100, shown);
+        moved |= slider_steps(&smoothing, -1, 100, 1);
+        if (moved) value = std::clamp(smoothing, -1, 100);
+    }
+
     // What each of the game's Kinect moves is on the player's controller and
     // keyboard (or, on a phone, the touch controls), with their bindings
     // (Issue #284; control_prompts.h), and the switch for the prompts drawn
@@ -3395,6 +3416,10 @@ struct Launcher {
         choice("##p1device", PlayerOneDevice, PlayerOneDeviceHint, settings.player1_device,
                {{"both", DeviceBoth}, {"gamepad", DeviceGamepad}, {"keyboard", DeviceKeyboard}});
         gamepad_row("##p1gamepad", PlayerOneGamepad, settings.player1_gamepad, settings.player1_device != "keyboard");
+        // knuckleslee's mouse cursor smoothing (PR #467; menu_cursor.h): the
+        // slider's first stop is the game's own easing.
+        setting_row(tr(MouseCursor), tr(MouseCursorHint), combo_width, scale,
+                    [&] { cursor_smoothing_slider("##mouse_cursor", settings.mouse_cursor_smoothing, combo_width); });
         settings_section(SectionPlayer2);
         choice("##p2device", PlayerTwoDevice, PlayerTwoDeviceHint, settings.player2_device,
                {{"gamepad", DeviceGamepad}, {"keyboard", DeviceKeyboard}, {"off", DeviceOff}});
@@ -4118,6 +4143,8 @@ struct Launcher {
                     moved |= slider_steps(&radius, 0, 30, 1);
                     if (moved) menu_steady_for(settings) = uint32_t(std::clamp(radius, 0, 30));
                 });
+                setting_row(tr(BodyCursor), tr(BodyCursorHint), slider_width, scale,
+                            [&] { cursor_smoothing_slider("##body_cursor", settings.body_cursor_smoothing, slider_width); });
                 // For a bug report: numbers in game.log (motion_trace.h).
                 setting_row(tr(MotionTrace), tr(MotionTraceHint), ImGui::GetFrameHeight() * 1.9f, scale,
                             [&] { toggle("##motion_trace", &settings.motion_trace); });
