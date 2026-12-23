@@ -452,6 +452,17 @@ KinectDepthChoice launcher_kinect_depth_choice(const LauncherSettings& s) {
     return choice;
 }
 
+bool screenshot_key_taken(const LauncherSettings& s) {
+    if (!s.screenshot_key) return false;
+    for (uint32_t player = 0; player < 2; ++player) {
+        InputBindings bindings = default_bindings(player);
+        read_keys(player ? s.player2_keys : s.player1_keys, bindings);
+        for (size_t action = 0; action < input_action_count; ++action)
+            if (bindings[InputAction(action)] == s.screenshot_key) return true;
+    }
+    return false;
+}
+
 std::vector<std::pair<std::string, std::string>> game_environment(const LauncherSettings& s,
                                                                const std::filesystem::path& directory) {
     const auto [window_width, window_height] = window_size(s);
@@ -613,7 +624,9 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
         {"SFR_SCREENSHOT_KEY", "none"},
         {"SFR_SCREENSHOT_PAD", "0"},
 #else
-        {"SFR_SCREENSHOT_KEY", key_name(s.screenshot_key)},
+        // A key the controls use (bound after the screenshot key was chosen)
+        // would do both: the controls keep it.
+        {"SFR_SCREENSHOT_KEY", screenshot_key_taken(s) ? "none" : key_name(s.screenshot_key)},
         {"SFR_SCREENSHOT_PAD", s.screenshot_pad ? "1" : "0"},
         {"SFR_SCREENSHOT_DIR", s.screenshot_directory.empty() ? std::string()
                                : path_utf8(s.screenshot_directory.is_absolute() || directory.empty()

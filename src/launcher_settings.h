@@ -291,6 +291,9 @@ KinectDepthChoice launcher_kinect_depth_choice(const LauncherSettings& settings)
 // The game's environment for these settings: the play defaults (no
 // diagnostic limits or traces, 60 fps cap) plus the player's choices. An
 // empty value removes the variable.
+// Whether a player's keys (default or chosen) include the screenshot key:
+// then the game gets none, and the launcher says why.
+bool screenshot_key_taken(const LauncherSettings& settings);
 std::vector<std::pair<std::string, std::string>> game_environment(const LauncherSettings& settings,
     const std::filesystem::path& launcher_directory = {});
 // Its command line after the program: image directory, asset directory,

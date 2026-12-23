@@ -780,6 +780,10 @@ void screenshot_settings() {
     require(none.screenshot_key == 0 && value_of(none, "SFR_SCREENSHOT_KEY") == "none" &&
                 sfr::format_launcher_settings(none).find("screenshot_key=none\n") != std::string::npos,
             "no screenshot key");
+    const auto taken = sfr::parse_launcher_settings("screenshot_key=Q\n");  // LB's
+    require(sfr::screenshot_key_taken(taken) && value_of(taken, "SFR_SCREENSHOT_KEY") == "none" &&
+                !sfr::screenshot_key_taken(defaults),
+            "a key the controls use is not also the screenshot key");
 #endif
     const auto bad = sfr::parse_launcher_settings("screenshot_key=Nope\nscreenshot_format=bmp\n");
     require(bad.screenshot_key == 0x7B && bad.screenshot_format == "png", "unknown values keep the defaults");

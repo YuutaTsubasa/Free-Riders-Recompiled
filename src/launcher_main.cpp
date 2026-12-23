@@ -3521,7 +3521,8 @@ struct Launcher {
         ImGui::Dummy(ImVec2(0, 4 * scale));
         const float button_width = 200 * scale;
         const bool waiting = capturing == capturing_screenshot_key;
-        const bool refused = std::chrono::steady_clock::now() - screenshot_key_refused < std::chrono::seconds(3);
+        const bool refused = std::chrono::steady_clock::now() - screenshot_key_refused < std::chrono::seconds(3) ||
+                             sfr::screenshot_key_taken(settings);
         setting_row(tr(ScreenshotKey), tr(refused ? ScreenshotKeyTaken : ScreenshotKeyHint), button_width, scale, [&] {
             char id[96];
             std::snprintf(id, sizeof id, "%s##screenshot_key",
