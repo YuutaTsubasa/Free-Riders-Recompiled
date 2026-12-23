@@ -1339,8 +1339,8 @@ struct NativePresentation::Impl {
     // SFR_INTERP_FLIP_PENDING=1: hold a Present behind one not flipped yet
     // (pace_flip_pending). Off: our Presents use sync interval 0, which shows
     // the newest finished image at each refresh, so one late flip does not
-    // keep the next ones late; measured, the hold only made images late
-    // (docs/frame-interpolation.md, step 9).
+    // keep the next ones late; measured, the hold made Presents late and
+    // dropped images (docs/frame-interpolation.md, step 9).
     static bool flip_pending_enabled() {
         static const bool enabled = [] {
             const char* text = std::getenv("SFR_INTERP_FLIP_PENDING");
