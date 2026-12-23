@@ -840,7 +840,7 @@ log：第一次與模式改變時一行 `NUI_TRANSFORM_SMOOTH mode=native|emulat
 骨架照原樣交給遊戲（遊戲自己再平滑骨架、再平滑游標，見「骨架平滑」與「選單游標的公式」），只有選單游標和主機不同（[`kinect_stability.h`](../src/kinect_stability.h)，和 webcam 共用
 [`pose_stability.h`](../src/pose_stability.h) 的 `MenuHandSteadying`；尚未實機確認效果）：選單中（不在比賽時）雙手以肩膀為準，
 靜止時小幅晃動不移動游標，慢慢移動立刻跟上，快速移動完全不延遲，單一格的突跳忽略。比賽中不作用。每個被追蹤的人各自記憶，
-依 SDK 追蹤編號區分。靜止圈半徑在啟動器「體感」頁的「選單游標穩定」設定（1–30 公釐，預設 8，0 關閉；`SFR_MENU_STEADY_RADIUS`、`SFR_MENU_HAND_STEADY=0`）。遊戲視窗的標題列每半秒顯示 `[FPS 59.8 | 16.7/41.0 ms]  [Kinect 30]  [Vulkan 100%]`：FPS、平均／最長畫格時間、遊戲每秒讀到幾格新骨架、繪圖後端與渲染倍率；啟動器「畫面與效能」頁的「標題顯示效能數字」可以關掉（`SFR_TITLE_STATS=0`）。
+依 SDK 追蹤編號區分。靜止圈半徑在啟動器「體感」頁的「選單游標穩定」設定（1–30 公釐，預設 8，0 關閉；`SFR_MENU_STEADY_RADIUS`、`SFR_MENU_HAND_STEADY=0`）。遊戲視窗的標題列每半秒顯示 `[FPS 59.8 | 16.7/41.0 ms]  [Kinect 30]  [Vulkan 100% | 1920x1080]`：FPS、平均／最長畫格時間、遊戲每秒讀到幾格新骨架、繪圖後端、渲染倍率與視窗大小（[window-title.md](window-title.md)）；啟動器「畫面與效能」頁的「標題顯示效能數字」可以關掉（`SFR_TITLE_STATS=0`）。
 
 用實體 Kinect 比較：`sfr_kinect_compare`（Windows，先關遊戲，Kinect 一次只給一個程式）開一個四格視窗，上排是 SDK 原樣、
 下排是游標穩定處理後，左邊彩色、右邊深度。M 切換比賽／選單（預設選單，畫出右手的游標軌跡），1 開關下排的游標穩定。

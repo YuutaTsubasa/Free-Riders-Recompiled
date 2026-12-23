@@ -776,6 +776,12 @@ this device's cache. Keep the `pipeline-cache` folder. Close the window or press
 Escape to cancel (hold Back on Android). Unrecorded combinations can still compile
 during play. See [Pipeline preparation](docs/pipeline-preparation.md).
 
+**Where can I see the frame rate?** On Windows, Linux and macOS the game window's
+title shows the frame rate, frame times, graphics and window size every half
+second (Graphics › Performance in the window title). Graphics › Show FPS draws a
+counter in the game on every platform. The screen does not sleep while the game
+runs. See [Window title and screen](docs/window-title.md).
+
 **Where are the settings and saves?** Beside the launcher: `settings.ini`,
 `save/` and `game.log` (on Android, in the app's files directory). The game
 plays as a local profile named "Player"; answer *Yes* when it asks "Are you

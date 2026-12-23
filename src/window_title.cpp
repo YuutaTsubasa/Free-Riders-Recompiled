@@ -44,32 +44,20 @@ std::condition_variable& title_wake = *new std::condition_variable;
 HWND title_window = nullptr;
 bool title_wanted = false;
 
-// Which body drives the game, from the launcher's SFR_CAMERA: 'k' a Kinect,
-// 'w' a webcam, 0 none (a pad).
-char body_source() {
-    const char* const camera = std::getenv("SFR_CAMERA");
-    if (camera && std::strcmp(camera, "kinect") == 0) return 'k';
-    if (camera && std::strcmp(camera, "motion") == 0) return 'w';
-    return 0;
-}
-
 // "Vulkan 100%": the graphics the frames are drawn with, as the launcher
 // chose them (native_presentation.cpp reads the same scale).
-std::wstring graphics_label() {
+std::string graphics_label() {
     const GraphicsBackend backend = selected_graphics_backend();
-    std::wstring label = backend == GraphicsBackend::vulkan ? L"Vulkan" : backend == GraphicsBackend::d3d11 ? L"D3D11" : L"D3D12";
+    std::string label = backend == GraphicsBackend::vulkan ? "Vulkan" : backend == GraphicsBackend::d3d11 ? "D3D11" : "D3D12";
     // Any whole percent render_scale.h accepts; the frame may lower it to
     // fit the largest target side (NATIVE_RENDER_SCALE in the log says so).
-    label += L' ';
-    label += std::to_wstring(render_scale::parse_percent(std::getenv("SFR_RENDER_SCALE")));
-    label += L'%';
-    return label;
+    return label + ' ' + std::to_string(render_scale::parse_percent(std::getenv("SFR_RENDER_SCALE"))) + '%';
 }
 
 void title_worker() {
     using clock = std::chrono::steady_clock;
-    const char body = body_source();
-    const std::wstring graphics = graphics_label();
+    const char body = title_body_source(std::getenv("SFR_CAMERA"));
+    const std::string graphics = graphics_label();
     std::wstring original;
     HWND original_of = nullptr;
     uint32_t counted = present_count.load(std::memory_order_relaxed);
@@ -105,19 +93,12 @@ void title_worker() {
                 }
             }
             if (window == original_of) {
-                // [FPS 59.8 | 16.7/41.0 ms]: the frame rate, the average
-                // frame and the longest one, which is where a stutter shows.
-                wchar_t part[96];
-                swprintf(part, 96, L"  [FPS %.1f | %.1f/%.1f ms]", fps, fps > 0 ? 1000.0 / fps : 0.0, worst);
-                std::wstring title = original + part;
-                if (body == 'k') {
-                    swprintf(part, 96, L"  [Kinect %.0f]", body_rate);
-                    title += part;
-                } else if (body == 'w') {
-                    swprintf(part, 96, L"  [Webcam %.0f | %.0f ms]", body_rate, pose_ms);
-                    title += part;
-                }
-                title += L"  [" + graphics + L"]";
+                // title_stats_text: ASCII only, so widened as it is.
+                RECT client{};
+                const bool sized = GetClientRect(window, &client) != 0;
+                const std::string stats = title_stats_text(fps, worst, body, body_rate, pose_ms, graphics,
+                                                           sized ? uint32_t(client.right) : 0, sized ? uint32_t(client.bottom) : 0);
+                const std::wstring title = original + std::wstring(stats.begin(), stats.end());
                 const bool set = SendMessageTimeoutW(window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(title.c_str()),
                                                      SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &result) != 0;
                 static bool told = false;
