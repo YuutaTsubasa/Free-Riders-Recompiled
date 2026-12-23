@@ -162,7 +162,7 @@ experimental core (PR #467: `CORE_ANISOTROPY`, `CORE_SHADOW_SCALE` and
 
 | Setting (`settings.ini`) | Launcher passes | What it does |
 | --- | --- | --- |
-| Anisotropic filtering (`anisotropy=0`, 2, 4, 8, 16) | `SFR_ANISOTROPY` | Forces that much anisotropic filtering on the game's textures that already filter linearly both ways (minify and magnify). Point-filtered textures and the game's resolved frame copies keep the game's sampler. On Direct3D 12 and 11 an anisotropic sampler also filters between mip levels linearly. The log prints `NATIVE_ANISOTROPY level=`. |
+| Anisotropic filtering (`anisotropy=0`, 2, 4, 8, 16) | `SFR_ANISOTROPY` | Forces that much anisotropic filtering on the game's textures that already filter linearly both ways (minify and magnify). Point-filtered textures and the game's resolved frame copies keep the game's sampler. On Direct3D 12 and 11 an anisotropic sampler also filters between mip levels linearly. On Vulkan the level is capped at the device's `maxSamplerAnisotropy`, and is off on a device without anisotropic sampling. The log prints `NATIVE_ANISOTROPY level=` with the level requested and the device's maximum. |
 | Shadow resolution (`shadow_scale=0`, 1, 2, 4) | `SFR_SHADOW_SCALE` | 0 follows Render Size, as before. 1, 2 or 4 draw the shadow map, the game's one 768 x 768 render surface, at that multiple of 768 whatever Render Size is (1x can lower it when Render Size is above 1.0x). Resolves out of it carry its own ratio to the shaders that sample it. The log prints `NATIVE_SHADOW_SCALE times=`. |
 | Motion blur (`motion_blur=1`) | `SFR_MOTION_BLUR` | 0 skips the game's radial blur pass at high speed (`sub_82446B80`); the heat haze is a separate pass and stays. The log prints `GAME_PATCH motion_blur enabled=`. |
 

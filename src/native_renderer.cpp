@@ -328,6 +328,25 @@ bool astc_supported(NativeGraphics& graphics) {
     return supported;
 }
 
+// The launcher's Anisotropic filtering (SFR_ANISOTROPY), within what the
+// device samples: Vulkan needs the samplerAnisotropy feature and caps it at
+// maxSamplerAnisotropy (Direct3D 12 and 11 always allow 16). Below 2 is off.
+uint32_t device_anisotropy(NativeGraphics& graphics) {
+    uint32_t level = anisotropy_level(), limit = 16;
+    if (level && graphics.backend() == GraphicsBackend::vulkan) {
+        const VkPhysicalDevice physical = static_cast<plume::VulkanDevice&>(graphics.device()).physicalDevice;
+        VkPhysicalDeviceFeatures features{};
+        vkGetPhysicalDeviceFeatures(physical, &features);
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physical, &properties);
+        limit = features.samplerAnisotropy == VK_TRUE ? uint32_t(properties.limits.maxSamplerAnisotropy) : 0u;
+        level = (std::min)(level, limit);
+    }
+    if (level < 2) level = 0;
+    std::cerr << "NATIVE_ANISOTROPY level=" << level << " requested=" << anisotropy_level() << " device_max=" << limit << '\n';
+    return level;
+}
+
 // What the Vulkan driver supports of the formats the game needs, logged once.
 // A format a driver cannot sample or fetch shows up as wrong colours or
 // missing geometry, so a report from an unfamiliar device says in one line
@@ -2603,11 +2622,7 @@ uint32_t NativeRenderer::sampler(const FetchWords& words) {
     if (auto found = impl_->sampler_indices.find(key); found != impl_->sampler_indices.end()) return found->second;
     const uint32_t index = uint32_t(impl_->sampler_objects.size());
     if (index >= sampler_capacity) unsupported(index, "native sampler descriptor capacity exhausted");
-    static const uint32_t anisotropy = [] {
-        const uint32_t level = anisotropy_level();
-        std::cerr << "NATIVE_ANISOTROPY level=" << level << '\n';
-        return level;
-    }();
+    static const uint32_t anisotropy = device_anisotropy(impl_->graphics);
     const auto desc = fetch_sampler(words, mips, anisotropy);
     if (mips && index < 64)
         std::cerr << "NATIVE_SAMPLER index=" << index << " mag=" << ((words[3] >> 19) & 3) << " min="
