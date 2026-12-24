@@ -985,6 +985,11 @@ SFR_INPUT_HOOK(sub_827707B0) {
     // cursor (Issue #217): the hand goes where the cursor lands on that spot
     // and stays there, so the item under it fills and is chosen. The pad's
     // right stick moves it on from there.
+    // Only a menu page or a dialog (in the last 30 input updates, as START's
+    // scene test above) takes the pointer. On the title and in story scenes
+    // the only thing a resting hand fills is SKIP, so a mouse left over the
+    // middle of the window skipped the scene by itself: SKIP takes START
+    // held there (a key, a button, or a finger, which is START in scenes).
     {
         static uint32_t applied_serial=0, last_page=0;
         static bool last_dialog=false;
@@ -1023,7 +1028,11 @@ SFR_INPUT_HOOK(sub_827707B0) {
         last_dialog=dialog_now;
         if(pointer.serial!=applied_serial) {
             applied_serial=pointer.serial;
-            if(!racing && !use_camera && !hand_seek.button) {
+            const bool menu_owned=input_frames-menu_page_frame<=30 || (dialog_seen && input_frames-dialog_frame<=30);
+            if(!racing && !use_camera && !hand_seek.button && !menu_owned) {
+                static uint32_t told_ignored=0;
+                if(told_ignored++<20) std::cerr << "NUI_POINTER ignored scene frame=" << input_frames << '\n';
+            } else if(!racing && !use_camera && !hand_seek.button) {
                 // A page whose cursor is hidden (state 2) shows it only after a
                 // hand is raised above the shoulder: a hand already low would
                 // go to the spot without ever raising it.
