@@ -15,7 +15,7 @@ class GuestMemory;
 //
 //   left stick     lean (steer), tricks in the air, lever/handle gear
 //   A hold/release crouch and charge / jump
-//   X press/release kick dash (held X also paddles when swimming)
+//   X press/release kick dash (held X also swims: RaceSwim)
 //   B hold         brake and grab
 //   Y              switch stance (regular/goofy)
 //   LB / RB        power skill (left / right)
@@ -76,6 +76,22 @@ uint32_t race_reach_bits(const RaceBody& body);
 // it: the hand (1 or 2) for that turn, or 0 while it is not past the
 // threshold that starts a board's trick.
 uint8_t race_bike_trick_hand(float turn);
+
+// Swimming for a pad rider (the swim detector 822CE118), as the No Kinect
+// Patch swims: a stroke the moment X goes down, then strokes that come faster
+// the longer X stays down. A meter fills by a hundredth of the seconds X has
+// been held for every original frame (60 a second) and strokes when it passes
+// a half, then starts again from 0; releasing X fills it, so the next press
+// strokes at once. Held from the press, the strokes come at 0, 1.28, 1.83,
+// 2.25, 2.6, 2.92 s and so on (about the square root of n / 0.6 s for the
+// n-th after the first): six in the first three seconds.
+class RaceSwim {
+public:
+    // frames: original frames since the last call. True for a stroke.
+    bool update(bool held, float held_seconds, float frames);
+private:
+    float meter_ = 1.0f;
+};
 
 // Stick axis in -1..1 with the XInput dead zones (left 7849, right 8689).
 float race_axis(int16_t value, int16_t dead_zone);

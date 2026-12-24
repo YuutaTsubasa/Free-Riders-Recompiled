@@ -19,6 +19,17 @@ uint32_t race_reach_bits(const RaceBody& b) {
     return 0;
 }
 
+bool RaceSwim::update(bool held, float held_seconds, float frames) {
+    if (!held) {
+        meter_ = 1.0f;
+        return false;
+    }
+    if (meter_ <= 0.5f) meter_ += held_seconds * 0.01f * frames;
+    if (meter_ <= 0.5f) return false;
+    meter_ = 0.0f;
+    return true;
+}
+
 uint8_t race_bike_trick_hand(float turn) {
     // 822BFC58's own start threshold: 50 times pi (82B3BCE4) / 180 (82196B5C).
     constexpr float start = 50.0f * 3.14159265f / 180.0f;

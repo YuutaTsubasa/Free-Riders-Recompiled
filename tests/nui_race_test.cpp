@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 namespace button = sfr::gamepad_button;
@@ -49,6 +50,26 @@ void run(float steering_scale) {
         require(grab.body().b_held && near(grab.body().b_held_seconds, 0.5f), "B hold time");
         grab.update({}, 0.25f);
         require(!grab.body().b_held && grab.body().b_held_seconds == 0, "releasing B clears its hold time");
+        // Swimming: a stroke on the press, then faster while X stays down.
+        sfr::RaceSwim swim;
+        std::vector<float> strokes;
+        float held = 0;
+        for (int frame = 0; frame < 60 * 3; ++frame) {
+            held += 1.0f / 60;
+            if (swim.update(true, held, 1.0f)) strokes.push_back(held);
+        }
+        require(strokes.size() == 6 && near(strokes[0], 1.0f / 60), "X down strokes at once, then five more in three seconds");
+        require(strokes[1] - strokes[0] > 1.2f && strokes[2] - strokes[1] < 0.6f && strokes[5] - strokes[4] < strokes[2] - strokes[1],
+                "the strokes come faster the longer X is held");
+        require(!swim.update(false, 0, 1.0f) && swim.update(true, 1.0f / 60, 1.0f), "releasing X lets the next press stroke at once");
+        sfr::RaceSwim halves;  // a 30 fps step is two frames a call
+        int half_strokes = 0;
+        held = 0;
+        for (int frame = 0; frame < 30 * 3; ++frame) {
+            held += 1.0f / 30;
+            half_strokes += halves.update(true, held, 2.0f);
+        }
+        require(half_strokes == 6, "the same strokes at 30 fps");
         sfr::RaceBody reach;
         reach.right_x = -0.5f;
         require(sfr::race_reach_bits(reach) == 0xA0000000u, "right stick left reaches left");

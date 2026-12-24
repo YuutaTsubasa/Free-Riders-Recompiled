@@ -1167,14 +1167,19 @@ RACE_DETECTOR(822CD3F0, {
     if (memory().load<uint8_t>(e + 81)) set_bits(e + 20, 0x800);
 })
 
-// Swimming: paddling by holding X (strokes every half second).
-namespace { std::unordered_map<uint32_t, float> strokes; }
+// Swimming: a stroke as X goes down, then faster the longer it is held
+// (RaceSwim, the No Kinect Patch's swimming). The hold time the body record
+// keeps counts the title's step (frame_seconds: 1 an original frame), so it
+// is 60 a second here. Whole frames on a short step, as the meter's half
+// would otherwise be reached a part of a frame early. (The half-second
+// stroke this replaced added the same step, so it stroked every frame X was
+// held.)
+namespace { std::unordered_map<uint32_t, sfr::RaceSwim> swims; }
 RACE_DETECTOR(822CE118, {
-    float& stroke = strokes[detector];
-    if (b.x_held_seconds <= 0) stroke = 0;
-    else {
-        stroke += detector_seconds(detector);
-        if (stroke >= 0.5f) { stroke = 0; set_bits(entry(results) + 20, 0x80); result = 1; }
+    const float frames = sfr::race_step_rate() == 60 ? frame_count() : detector_seconds(detector);
+    if (swims[detector].update(b.x_held_seconds > 0, b.x_held_seconds / 60.0f, frames)) {
+        set_bits(entry(results) + 20, 0x80);
+        result = 1;
     }
 })
 
