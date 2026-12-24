@@ -1560,9 +1560,11 @@ SFR_MENU_HOOK(sub_82494658) {
         std::cerr << "NUI_SAID word=" << soon << " by=port present=" << sfr::present_count << '\n';
         return;
     }
-    // A World Grand Prix page is up: the menus under it hear no words (a
-    // scripted word waits for it to close; the player's voice is dropped).
-    const bool page_open=sfr::grand_prix_page_open();
+    // A World Grand Prix page is up, or photo mode: the menus under it hear
+    // no words (a scripted word waits for it to close; the player's voice is
+    // dropped).
+    const bool photo=sfr::photo_mode_active();
+    const bool page_open=sfr::grand_prix_page_open() || photo;
     // Ordinary play has no pending script: do not query the host clock there.
     if(!page_open && said_index<script.size() && sfr::present_count>=script[said_index].first &&
        std::chrono::duration<double>(std::chrono::steady_clock::now()-last_said).count()>=min_seconds &&
@@ -1591,7 +1593,7 @@ SFR_MENU_HOOK(sub_82494658) {
     if(std::string phrase; voice && voice->next(phrase)) {
         const auto title_word=sfr::title_word_for(phrase,racing);
         if(!title_word.empty() && page_open) {
-            std::cerr << "NUI_VOICE heard=\"" << phrase << "\" dropped=grand_prix_page\n";
+            std::cerr << "NUI_VOICE heard=\"" << phrase << "\" dropped=" << (photo ? "photo_mode" : "grand_prix_page") << '\n';
             return;
         }
         if(!title_word.empty()) {
@@ -1913,6 +1915,10 @@ PPC_FUNC_IMPL(__imp__sub_824578F0);
 // parts shop: menu commands 15, 16 and 49 through 82454848, with sound 18).
 SFR_MENU_HOOK(sub_824578F0) {
     sfr::enter_function(ctx,"sub_824578F0",0x824578F0);
+    // Photo mode (photo_mode.h): the pause menu under it takes no hand or
+    // pointer (a Kinect or camera body, a touch); his core skips this update
+    // the same way (nui_hooks.cpp, PR #467).
+    if (sfr::photo_mode_active()) { ctx.r3.u64=0; return; }
     auto& memory=*sfr::active_memory;
     const uint32_t manager=ctx.r3.u32-36;
     menu_manager=manager;

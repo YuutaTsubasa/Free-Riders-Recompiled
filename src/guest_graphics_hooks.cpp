@@ -28,7 +28,10 @@
 #include "frame_pairing.h"
 #include "pacing_probe.h"
 #include "screenshot.h"
+#include "photo_mode.h"
 #include "input_bindings.h"
+#include <mutex>
+#include <unordered_map>
 #include <map>
 #include <plume_render_interface.h>
 #include <algorithm>
@@ -253,6 +256,144 @@ void save_screenshot() {
     write_framebuffer(path);
 }
 
+// Photo mode (photo_mode.h, docs/photo-mode.md; knuckleslee's, PR #467). Once
+// a present on the game's thread: the photo key (F9) enters while a
+// one-player race is paused by its menu; the free camera then follows the
+// pad (through the input hold) and its own keys, and the draws below move
+// with it (photo_draw). The game reads no input while it is up.
+namespace photo_live {
+std::mutex mutex;
+bool active=false;            // these two under the mutex
+sfr::photo::Offset offset;
+std::atomic<bool> on{false};  // active, for a quick look
+std::atomic<bool> shot{false};
+sfr::photo::Scene scene;      // the frame's projection (photo_draw), cleared each present
+struct Counts { uint32_t moved=0, hidden=0, kept_2d=0, unknown=0, offscreen=0, no_table=0; } counts;
+uint32_t traced=0;             // frames in photo mode so far (SFR_PHOTO_TRACE)
+constexpr int key_photo=0x78;  // F9
+// The controls, a line at a time on entering (and on X or H): the notice's
+// font has capitals, digits, % and . only, about fifty to a line.
+constexpr const char* hints[]={
+    "PHOTO MODE   X OR H SHOWS THESE AGAIN",
+    "MOVE  LEFT STICK OR WASD",
+    "LOOK  RIGHT STICK OR IJKL",
+    "DOWN UP  LT RT OR Q E    ROLL  LB RB OR Z C",
+    "SPEED  R3 OR SHIFT    RESET  BACK OR BACKSPACE",
+    "SHOT  START OR ENTER    LEAVE  B OR ESC",
+};
+constexpr double hint_seconds=2.5;
+}
+
+static void photo_present() {
+    using namespace ::sfr;
+    if(!photo::enabled() || !active_memory) return;
+    static photo::Mode mode;
+    // SFR_TEST_PHOTO_AT=<present>[,<present>...]: the photo key at those
+    // presents (counted from the first), for scripted runs.
+    static const std::vector<uint32_t> test_at=[]{
+        std::vector<uint32_t> presents;
+        const char* t=std::getenv("SFR_TEST_PHOTO_AT");
+        for(const char* p=t; p && *p; ) {
+            char* end=nullptr;
+            const unsigned long n=std::strtoul(p,&end,10);
+            if(end==p) break;
+            presents.push_back(uint32_t(n));
+            p=*end==',' ? end+1 : end;
+        }
+        return presents;
+    }();
+    static uint32_t presents=0;
+    ++presents;
+    static auto previous=std::chrono::steady_clock::now();
+    const auto now=std::chrono::steady_clock::now();
+    const double seconds=std::chrono::duration<double>(now-previous).count();
+    previous=now;
+    const GamepadState pad=host_pads_through_hold();
+    const auto key=[](int k) { return host_key_down(k); };
+    const auto held=[&](uint16_t button) { return (pad.buttons&button)!=0; };
+    const auto axis=[](double a, bool plus, bool minus) { return std::clamp(a+(plus?1.0:0.0)-(minus?1.0:0.0),-1.0,1.0); };
+    namespace button=gamepad_button;
+    photo::Input in;
+    in.enter=key(photo_live::key_photo) || std::find(test_at.begin(),test_at.end(),presents)!=test_at.end();
+    in.exit=held(button::b) || key(0x1B);
+    in.reset=held(button::back) || key(0x08);
+    in.speed=held(button::right_thumb) || key(0x10);
+    in.shot=held(button::start) || key(0x0D);
+    in.hints=held(button::x) || key('H');
+    in.controls.lx=axis(photo::stick(pad.thumb_lx),key('D') || key(0x27),key('A') || key(0x25));
+    in.controls.ly=axis(photo::stick(pad.thumb_ly),key('W') || key(0x26),key('S') || key(0x28));
+    in.controls.rx=axis(photo::stick(pad.thumb_rx),key('L'),key('J'));
+    in.controls.ry=axis(photo::stick(pad.thumb_ry),key('I'),key('K'));
+    in.controls.down=(std::min)(1.0,pad.left_trigger/255.0+(key('Q')?1.0:0.0));
+    in.controls.up=(std::min)(1.0,pad.right_trigger/255.0+(key('E')?1.0:0.0));
+    in.controls.roll=int(held(button::right_shoulder) || key('C'))-int(held(button::left_shoulder) || key('Z'));
+    in.anything=pad.buttons || pad.left_trigger>30 || pad.right_trigger>30 || in.enter || in.exit || in.reset ||
+        in.speed || in.shot || in.hints || in.controls.lx || in.controls.ly || in.controls.rx || in.controls.ry ||
+        in.controls.down || in.controls.up || in.controls.roll;
+    auto& memory=*active_memory;
+    const bool paused=photo::race_paused([&](uint64_t address,uint32_t width)->std::optional<uint32_t> {
+        if(!memory.readable(address,width)) return std::nullopt;
+        return width==1?uint32_t(memory.load<uint8_t>(address)):memory.load<uint32_t>(address);
+    });
+    // One view: a two-player race draws two cameras (his entry gate reads
+    // the view count; ours, the split frame the renderer already knows).
+    const bool single=!graphics().split_frame();
+    const photo::Step step=mode.step(in,paused && single,seconds);
+    const auto& camera=mode.camera();
+    if(step.refused)
+        std::cerr << "PHOTO_MODE refused present=" << present_count.load() << " paused=" << paused << " single=" << single << '\n';
+    if(step.entered) {
+        std::cerr << "PHOTO_MODE enter present=" << present_count.load() << " speed=" << photo::speed_names[camera.speed] << '\n';
+        photo_live::counts={};
+    }
+    // The controls' lines, one after another.
+    static double hints_since=-1.0;
+    static int hint_shown=-1;
+    const double clock=std::chrono::duration<double>(now.time_since_epoch()).count();
+    if(step.entered || step.hints) hints_since=clock, hint_shown=-1;
+    if(hints_since>=0.0 && mode.active()) {
+        const int page=int((clock-hints_since)/photo_live::hint_seconds);
+        if(page>=int(std::size(photo_live::hints))) hints_since=-1.0;
+        else if(page!=hint_shown) {
+            screenshot::say(photo_live::hints[page],photo_live::hint_seconds);
+            hint_shown=page;
+        }
+    }
+    if(step.speed) {
+        std::cerr << "PHOTO_MODE speed=" << photo::speed_names[camera.speed] << '\n';
+        screenshot::say(std::string("PHOTO MODE   SPEED ")+(camera.speed==0?"SLOW":camera.speed==1?"MEDIUM":"FAST"),1.5);
+        hints_since=-1.0;
+    }
+    if(step.reset) std::cerr << "PHOTO_MODE reset\n";
+    if(step.exited) {
+        std::cerr << "PHOTO_MODE exit present=" << present_count.load() << " paused=" << paused << '\n';
+        screenshot::say("",0.0);
+        hints_since=-1.0;
+    }
+    if(step.shot) {
+        photo_live::shot.store(true,std::memory_order_relaxed);
+        hints_since=-1.0;  // "SCREENSHOT SAVED" stays
+    }
+    set_photo_input_held(mode.holding());
+    {
+        std::lock_guard lock(photo_live::mutex);
+        photo_live::active=mode.active();
+        photo_live::offset=photo::offset(camera.v);
+    }
+    photo_live::on.store(mode.active(),std::memory_order_relaxed);
+    photo_live::scene={};
+    photo_live::traced=mode.active() ? photo_live::traced+1 : 0;
+    // Once a second in photo mode: what the last frame's draws did.
+    if(mode.active() && presents%60==0) {
+        const auto& c=photo_live::counts;
+        std::cerr << "PHOTO_MODE frame present=" << present_count.load() << " moved=" << c.moved << " hidden=" << c.hidden
+                  << " kept_2d=" << c.kept_2d << " unknown=" << c.unknown << " offscreen=" << c.offscreen
+                  << " no_table=" << c.no_table << " camera=" << camera.v[0] << ',' << camera.v[1] << ',' << camera.v[2]
+                  << ',' << camera.v[3] << ',' << camera.v[4] << ',' << camera.v[5] << '\n';
+    }
+    photo_live::counts={};
+}
+
 // Screenshots a player takes (screenshot.h: the key, the pad's Share button,
 // the folder and the format are the launcher's). The copy and the read back
 // are the presentation's, the encoding and the file the capture thread's:
@@ -304,6 +445,8 @@ void take_screenshots() {
     bool wanted=false;
     if(key) wanted|=key_trigger.pressed(sfr::host_key_down(key));
     if(pad) wanted|=pad_trigger.pressed(sfr::host_share_down());
+    // Photo mode's own shot (Start, Enter).
+    if(photo_live::shot.exchange(false,std::memory_order_relaxed)) wanted=true;
     const bool test=std::find(at.begin(),at.end(),presents)!=at.end();
     if(!wanted && !test) return;
     if(test) {
@@ -773,6 +916,7 @@ static double limit_frame_rate() {
 // it into the front buffer, restores the saved state and swaps the front buffer
 // (VdSwap/VdPersistDisplay). Viewport, scissor and RT0 end unchanged.
 namespace sfr { std::atomic<uint32_t> present_count{0}; std::atomic<uint32_t> say_done_present{0}; }
+namespace sfr { bool photo_mode_active() { return photo_live::on.load(std::memory_order_relaxed); } }
 // Time base for the present log (seconds since the runtime started).
 static const auto process_start=std::chrono::steady_clock::now();
 // GPU completion callbacks (InsertCallback) waiting for the frame's end.
@@ -787,6 +931,7 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
     // Preload in the menu; actual geometry is drawn in the Avatar's pass.
     graphics().presentation().prepare_player_model();
     save_screenshot();
+    photo_present();
     take_screenshots();
     trace_flat_frames();
     // Submitting the frame and waiting for it: what the CPU spends beyond
@@ -1233,6 +1378,141 @@ static int race_hud_side(const sfr::GuestMemory& memory, uint32_t sp, bool two_p
         if(!sfr::race_hud::generic(site)) return sfr::race_hud::owner_side(site,two_players);
     }
     return 0;
+}
+
+// Photo mode's part of a draw (photo_mode.h), while it is up: the draw's
+// constants moved to the free camera, or true to leave the draw out (the
+// HUD and the pause menu). His rules (photo_probe.h, raw_draw.cpp): only
+// draws onto targets of the frame's own size move (a shadow map's light
+// camera stays). Left out, on the back buffer or a surface of its size (the
+// pause menu's top bar is drawn into one): 2D (pixel-space, with no viewport
+// transform, or an orthographic projection) and the pause ring (3D, but
+// through a camera of its own, photo::Result::own_camera), unless it is a
+// quad over the whole screen (a fade, a flash) or samples a resolved frame
+// (the scene's composite).
+static bool photo_draw(sfr::NativeDraw& draw, const sfr::NativeShader& vs, const sfr::NativeShader& ps,
+                       uint32_t device, std::span<const uint8_t> vertices, uint32_t stride, uint32_t caller) {
+    using namespace ::sfr;
+    photo::Offset offset;
+    {
+        std::lock_guard lock(photo_live::mutex);
+        if(!photo_live::active) return false;
+        offset=photo_live::offset;
+    }
+    auto& memory=*active_memory;
+    auto& counts=photo_live::counts;
+    const auto& presentation=graphics().presentation();
+    const auto [target_width,target_height]=presentation.target_logical_size();
+    const bool frame_size=!presentation.target_is_surface() ||
+        (target_width==presentation.width() && target_height==presentation.height());
+    const uint32_t primary=draw.shared.texture_2d[0];
+    const bool samples_resolve=primary && graphics().renderer().is_resolved_texture(primary);
+    bool fullscreen=false;
+    if(draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 && stride>=8 &&
+       vertices.size()>=size_t(draw.vertex_count)*stride) {
+        const auto [lo,hi]=vertex_bounds(vertices,stride,draw.vertex_count);
+        const auto covers=[&](float w,float h) { return lo[0]<=40.0f && hi[0]>=w-40.0f && lo[1]<=40.0f && hi[1]>=h-40.0f; };
+        fullscreen=covers(float(aspect::title_layout_width),float(aspect::title_layout_height)) ||
+                   covers(float(target_width),float(target_height));
+    }
+    const bool hide_overlay=frame_size && !fullscreen && !samples_resolve;
+    // SFR_PHOTO_TRACE=1: each draw of the first frame in photo mode.
+    static const bool trace=[]{ const char* t=std::getenv("SFR_PHOTO_TRACE"); return t && *t=='1'; }();
+    const auto note=[&](const char* what) {
+        if(!trace || photo_live::traced!=1) return;
+        std::cerr << "PHOTO_DRAW " << what << " caller=0x" << std::hex << caller << " target=0x"
+                  << memory.load<uint32_t>(uint64_t(device)+0x3148) << std::dec << " vte="
+                  << (memory.load<uint32_t>(uint64_t(device)+10572)&0x3F) << " size=" << target_width << 'x' << target_height
+                  << " surface=" << presentation.target_is_surface() << " full=" << fullscreen << " resolve=" << samples_resolve
+                  << " count=" << draw.vertex_count << '\n';
+    };
+    // PA_CL_VTE_CNTL (+10572) without the viewport transform: pixel-space 2D.
+    if(!(memory.load<uint32_t>(uint64_t(device)+10572)&0x3F)) {
+        if(hide_overlay) { ++counts.hidden; note("hidden"); return true; }
+        ++counts.kept_2d;
+        note("kept_2d");
+        return false;
+    }
+    if(!frame_size) { ++counts.offscreen; note("offscreen"); return false; }
+    if(!vs.interp_constants) { ++counts.no_table; note("no_table"); return false; }
+    // A shader's slots, once: the hash for his verified shadow projectors,
+    // and only the registers its translation reads.
+    static std::unordered_map<const ShaderCacheEntry*,photo::Slots> known;
+    const auto slots_of=[](const NativeShader& shader) -> const photo::Slots& {
+        auto found=known.find(shader.entry);
+        if(found!=known.end()) return found->second;
+        const uint64_t hash=photo::xxh64(shader.entry->source);
+        photo::Slots s=shader.interp_constants ? photo::slots(*shader.interp_constants,hash) : photo::Slots{};
+        if(shader.constant_runs) {
+            std::vector<photo::Slot> used;
+            for(const auto& run:*shader.constant_runs) used.push_back({run.first,run.count});
+            photo::keep_used(s,used);
+        }
+        if(s.shadow_projector.count)
+            std::cerr << "PHOTO_MODE shadow_projector hash=" << std::hex << hash << std::dec << " first="
+                      << s.shadow_projector.first << '\n';
+        return known.emplace(shader.entry,s).first->second;
+    };
+    const auto to_host=[](std::span<const uint8_t> from, float* bank) {
+        for(size_t i=0;i<1024;++i) {
+            uint32_t word;
+            std::memcpy(&word,from.data()+4*i,4);
+            bank[i]=std::bit_cast<float>(__builtin_bswap32(word));
+        }
+    };
+    const auto to_guest=[](const float* bank, std::array<uint8_t,4096>& out) {
+        for(size_t i=0;i<1024;++i) {
+            const uint32_t word=__builtin_bswap32(std::bit_cast<uint32_t>(bank[i]));
+            std::memcpy(out.data()+4*i,&word,4);
+        }
+    };
+    if(draw.vertex_constants_source.size()!=4096 || draw.pixel_constants_source.size()!=4096) { ++counts.unknown; return false; }
+    float bank[1024];
+    to_host(draw.vertex_constants_source,bank);
+    switch(photo::patch(slots_of(vs),offset,bank,photo_live::scene)) {
+    case photo::Result::screen_space:
+    case photo::Result::own_camera:  // the pause ring: a 3D menu with its own camera
+        if(hide_overlay) { ++counts.hidden; note("hidden"); return true; }
+        ++counts.kept_2d;
+        note("kept_2d");
+        return false;
+    case photo::Result::unknown:
+        ++counts.unknown;
+        note("unknown");
+        if(trace && photo_live::traced==1) {
+            const auto& s=slots_of(vs);
+            std::cerr << "PHOTO_UNKNOWN mv=" << s.mv.first << '+' << s.mv.count << " mvp=" << s.mvp.first << '+' << s.mvp.count
+                      << " bones=" << s.bones.count << " proj=" << s.projection.count << " scene=" << photo_live::scene.valid;
+            if(s.mvp.count==4) {
+                std::cerr << " mvp=";
+                for(int i=0;i<16;++i) std::cerr << bank[4*s.mvp.first+i] << (i<15?",":"");
+            }
+            std::cerr << " names=";
+            for(const auto& c:*vs.interp_constants) std::cerr << c.name << ':' << c.first << '+' << c.count << ';';
+            std::cerr << '\n';
+        }
+        return false;
+    case photo::Result::moved:
+        break;
+    }
+    ++counts.moved;
+    note("moved");
+    // The renderer swaps the constants from where the source says.
+    static thread_local std::array<uint8_t,4096> vertex_out, pixel_out;
+    to_guest(bank,vertex_out);
+    draw.vertex_constants_source=std::span<const uint8_t>(vertex_out);
+    if(ps.interp_constants) {
+        const auto& pixel=slots_of(ps);
+        if(pixel.dirs[0].count || pixel.dirs[1].count || pixel.dirs[2].count) {
+            float pixel_bank[1024];
+            to_host(draw.pixel_constants_source,pixel_bank);
+            if(photo::patch_dirs(pixel,offset,pixel_bank)) {
+                to_guest(pixel_bank,pixel_out);
+                draw.pixel_constants_source=std::span<const uint8_t>(pixel_out);
+            }
+        }
+    }
+    return false;
 }
 
 static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint32_t primitive,
@@ -2063,6 +2343,13 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
             std::cerr << std::dec;
         }
         std::cerr << '\n';
+    }
+    // Photo mode (photo_draw above): moved, or left out.
+    if(photo_live::on.load(std::memory_order_relaxed) && photo_draw(draw,vs,ps,device,vertices,stride,uint32_t(ctx.lr))) {
+        if(raster_swapped) {
+            try { const_cast<sfr::NativePresentation&>(presentation).set_raster_state(saved_viewport,saved_scissor); } catch(const std::exception&) {}
+        }
+        return true;
     }
     const auto record_start=metrics_clock();
 #if defined(__ANDROID__) || defined(_WIN32)

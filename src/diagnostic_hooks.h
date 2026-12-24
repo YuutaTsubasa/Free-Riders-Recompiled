@@ -379,6 +379,12 @@ GamepadState nui_gamepad();
 // the first pad's Share / Capture button (NativeInput::share_down).
 bool host_key_down(int key);
 bool host_share_down();
+// Every host pad (and the scripted one), merged, read through the input
+// hold: photo mode's controls (guest_graphics_hooks.cpp).
+GamepadState host_pads_through_hold();
+// Photo mode is up (photo_mode.h): the menus under it take no hand, pointer
+// or word.
+bool photo_mode_active();
 // Controller `user` (0 is the first player's, keyboard included), or none.
 std::optional<GamepadState> nui_pad(uint32_t user);
 // The buttons held on any host pad, read through the input hold (the
