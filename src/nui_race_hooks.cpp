@@ -900,20 +900,15 @@ RACE_DETECTOR(822C8650, {
     } else result = 2;
 })
 
-// CatchLR / Catch: the legacy pad fields overlap left wrist X and elbow Z.
-// Use the intended right-stick reach directly rather than feeding those
-// button values into the original skeleton-angle tests. Stance is handled
-// by the title's consumers of these left/right flags, not by the detector.
+// CatchLR / Catch: a pad answers no reach here. The legacy pad fields
+// overlap left wrist X and elbow Z, so the original skeleton-angle tests
+// can't run on them. The reach the right stick asks for is added after the
+// filters instead (822A8AB0 below), as the No Kinect Patch does: a reach
+// answered here went through the title's group filters, which, when they
+// keep a reach, clear that frame's steering. A reach against the turn then
+// lost the steering on about 150 of 180 frames (Dolphin Resort, 2026-12-24).
 #define RACE_REACH(address)                                                   \
-    RACE_DETECTOR(address, {                                                 \
-        result = 2;                                                         \
-        if (b.right_y <= 0 && std::fabs(b.right_x) > .3f) {                 \
-            const bool left = b.right_x < 0;                                \
-            set_bits(entry(results) + 4, left ? 0x20000000u : 0x40000000u); \
-            set_bits(entry(results) + 20, left ? 0x20000u : 0x40000u);       \
-            result = 1;                                                     \
-        }                                                                   \
-    })
+    RACE_DETECTOR(address, { result = 2; })
 RACE_REACH(822C9E90)
 RACE_REACH(822CB340)
 

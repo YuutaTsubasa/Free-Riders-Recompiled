@@ -247,11 +247,14 @@ void ring_reach() {
         first = {}; first.thumb_rx = -32768;
         second = sfr::GamepadState{}; second->thumb_rx = 32767;
         frame();
+        // A pad's reach is added after the group's filters (822A8AB0), as
+        // the No Kinect Patch does: answered here, the filters could keep it
+        // and clear the frame's steering.
         for (unsigned player = 0; player < 2; ++player) {
             reset_results();
-            require(invoke(name, player) == 1, "right-stick reach must activate both Catch variants");
-            require(mem().load<uint32_t>(selected + 4) == (0x20u | (player ? 0x40000000u : 0x20000000u)), "reach primary bits must follow each player's hand");
-            require(mem().load<uint32_t>(selected + 20) == (0x8u | (player ? 0x40000u : 0x20000u)), "reach secondary bits must preserve unrelated actions");
+            require(invoke(name, player) == 2, "a pad's reach is not answered before the filters");
+            require(mem().load<uint32_t>(selected + 4) == 0x20u && mem().load<uint32_t>(selected + 20) == 0x8u,
+                    "no reach bits before the filters, and unrelated actions kept");
         }
         for (auto [rx, ry] : {std::pair<int16_t,int16_t>{0,0}, {9000,0}, {-32768,32767}}) {
             first.thumb_rx = rx; first.thumb_ry = ry; frame(); reset_results();
