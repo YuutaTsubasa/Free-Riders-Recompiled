@@ -3,6 +3,7 @@
 #include "native_presentation.h"
 #include "render_scale.h"
 #include "window_resize.h"
+#include "aspect_settings.h"
 #include "consecutive_failures.h"
 #include <unordered_set>
 #include <functional>
@@ -726,6 +727,8 @@ struct NativePresentation::Impl {
     bool present_frame(bool queued);
     float presented_aspect = 0.0f;
     std::atomic<bool> corner_anchor{false};  // set_corner_anchor
+    std::atomic<bool> crop_to_window{false};  // set_crop_to_window
+    std::atomic<uint32_t> shown_width{0};     // NativePresentation::shown_width, 0 before a present
     void build_blit();
     void build_blit_targets();
     // The framebuffer's colour and depth textures and their framebuffer, at
@@ -2862,6 +2865,13 @@ float NativePresentation::presented_aspect() const noexcept { return impl_->pres
 void NativePresentation::set_corner_anchor(bool anchored) noexcept {
     impl_->corner_anchor.store(anchored, std::memory_order_relaxed);
 }
+void NativePresentation::set_crop_to_window(bool crop) noexcept {
+    impl_->crop_to_window.store(crop, std::memory_order_relaxed);
+}
+uint32_t NativePresentation::shown_width() const noexcept {
+    const uint32_t shown = impl_->shown_width.load(std::memory_order_relaxed);
+    return shown ? shown : impl_->width;
+}
 
 std::pair<uint32_t, uint32_t> NativePresentation::presented_area() const noexcept {
     return impl_->presented_area.first ? impl_->presented_area : std::pair{impl_->width, impl_->height};
@@ -4563,6 +4573,21 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // Scaled into the window keeping its shape, the rest black; a straight
     // copy when the window is exactly the framebuffer and supports transfers.
     const uint32_t out_width = impl_->swap_chain->getWidth(), out_height = impl_->swap_chain->getHeight();
+    // Live window shape (aspect_settings.h visible_width): a window narrower
+    // than a wide frame shows its middle, so a window made narrower while
+    // the game runs keeps the picture's height and loses the sides, as a
+    // frame made for it would (the race is hor+). The frame keeps its size.
+    // `fit` is the frame's width the window is fitted to: what a part of the
+    // frame is sized by too, so a 16:9 menu fills the window's height as the
+    // race does. Only a picture shown at the frame's own shape is cropped
+    // (the whole frame, or the race's layout stretched over it, as a console
+    // does): a part with a shape of its own (a 16:9 screen, a two-player
+    // split) is shown whole, black at its sides as before.
+    const uint32_t fit = impl_->crop_to_window.load(std::memory_order_relaxed)
+        ? sfr::aspect::visible_width(out_width, out_height, impl_->width, impl_->height) : impl_->width;
+    const bool cropped = fit < impl_->width && !(part && display_aspect > 0.0f);
+    const uint32_t visible = cropped ? fit : impl_->width;
+    impl_->shown_width.store(visible, std::memory_order_relaxed);
     // A copy moves bytes, so only into a swap chain of the framebuffer's own
     // channel order: Android's is RGBA, and copying the BGRA frame there
     // swapped red and blue (a 1920x1080 screen at render scale 150%).
@@ -4594,7 +4619,7 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
     // The button prompts under the game's pose figures (Issue #284,
     // control_prompts.h), drawn after the blit.
     const std::vector<prompts::Sighting> sightings = prompts::enabled() ? prompts::take_sightings() : std::vector<prompts::Sighting>{};
-    const bool stretch = !can_copy || part || out_width != impl_->render_width || out_height != impl_->render_height ||
+    const bool stretch = !can_copy || part || cropped || out_width != impl_->render_width || out_height != impl_->render_height ||
                          pause > 0.0f || touch_shown || fps_shown || !model_line.empty() || layers_shown || !sightings.empty();
     // What to show is decided here; record_present puts it in the frame's list
     // and present_frame submits and shows it, on either thread.
@@ -4630,7 +4655,7 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         // is scaled into the window (the same as frames presented whole, so a
         // window of another shape than the framebuffer does not make it jump),
         // never more than the window holds (plain_race_loading.h).
-        const auto shown_view = plain_loading::present_view(out_width, out_height, impl_->width, impl_->height, part,
+        const auto shown_view = plain_loading::present_view(out_width, out_height, fit, impl_->height, part,
                                                             display_aspect,
                                                             impl_->corner_anchor.load(std::memory_order_relaxed));
         const float view_width = shown_view.width, view_height = shown_view.height;
@@ -4643,7 +4668,21 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
         constants.fill(0);
         const float area[2] = {float(shown.right) / float(impl_->render_width),
                                float(shown.bottom) / float(impl_->render_height)};
-        std::memcpy(constants.data(), area, sizeof area);
+        // Cropped, the blit samples the middle: from its left edge (the
+        // origin word, blit.hlsl), its width.
+        float blit_area[2] = {area[0], area[1]}, origin = 0.0f;
+        // The whole frame as placed in the window, past its edges when
+        // cropped: the mouse pointer and the button prompts are the frame's.
+        float frame_view[4] = {shown_view.x, shown_view.y, view_width, view_height};
+        if (cropped) {
+            const float kept = float(visible) / float(impl_->width);
+            origin = area[0] * (1.0f - kept) * 0.5f;
+            blit_area[0] = area[0] * kept;
+            const float whole = view_width * float(impl_->width) / float(visible);
+            frame_view[0] = shown_view.x - (whole - view_width) * 0.5f;
+            frame_view[2] = whole;
+        }
+        std::memcpy(constants.data(), blit_area, sizeof blit_area);
         // The controls keep their shape in an image of any aspect (Issue #443,
         // touch_controls.h): the touch reader lays them out for this viewport.
         const float image_aspect = touch_image_aspect(viewport.width, viewport.height);
@@ -4660,12 +4699,13 @@ void NativePresentation::present(uint32_t area_width, uint32_t area_height, floa
                                                                3.0f + (std::min)(pause, 1.0f)};
         const auto touch_words = pack_touch_overlay(overlay);
         std::copy(touch_words.begin(), touch_words.end(), constants.begin() + 2);
+        std::memcpy(constants.data() + 2 + blit_origin_word, &origin, sizeof origin);
         impl_->touch_view = {viewport.x, viewport.y, viewport.width, viewport.height, float(out_width), float(out_height)};
-        set_pointer_view(viewport.x, viewport.y, viewport.width, viewport.height, float(out_width), float(out_height));
+        set_pointer_view(frame_view[0], frame_view[1], frame_view[2], frame_view[3], float(out_width), float(out_height));
         if (!sightings.empty()) {
             // Pixel art of solid rectangles (control_prompts.h), cleared a
             // colour at a time in small batches like the line below.
-            const float view[4] = {viewport.x, viewport.y, viewport.width, viewport.height};
+            const float* view = frame_view;
             const int w = int(out_width), h = int(out_height);
             std::vector<plume::RenderRect> batch;
             for (const prompts::Sighting& sighting : sightings) {

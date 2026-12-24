@@ -177,6 +177,14 @@ public:
     // #365) is black but for Now Loading, which then sits in the window's
     // corner on an ultrawide window too.
     void set_corner_anchor(bool anchored) noexcept;
+    // Whether a window narrower than a wide frame shows the frame's middle
+    // (aspect_settings.h visible_width) instead of all of it with black above
+    // and below: the frame's width follows a shape (aspect::follows_shape).
+    void set_crop_to_window(bool crop) noexcept;
+    // The logical width of the part of the frame the last present showed of
+    // a whole frame (visible_width), or the framebuffer's width: the race
+    // HUD's edges follow it.
+    [[nodiscard]] uint32_t shown_width() const noexcept;
     void prepare_player_model();
     // The model loads on its own thread; this waits for it and builds it
     // (for callers that need it drawn at once, such as the tests).

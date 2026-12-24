@@ -77,14 +77,32 @@ Alt+Enter (Issue #365). What follows the new size:
   keeps 720 lines whatever the window, so only the picture's scale changes.
   Making the targets again takes a few milliseconds, once, and the game goes
   on where it was (in a menu or in the middle of a race).
-- **The shape of the frame** (Aspect Ratio **Auto**) is still the one the
-  game started with. A window of another shape shows the frame with black bars
-  at the sides or at the top and bottom, its proportions and the HUD as they
-  were; restart the game to draw the new shape (for example to widen a 16:9
-  start to an ultrawide window). The title reads its screen width once, when it
-  creates its graphics device: the width is copied into its own graphics
-  object, its 2D screen size and its cameras' default aspect, and a race lays
-  out its views from it, so changing it while the game runs is not done.
+- **The shape of the picture** (Aspect Ratio **Auto**) follows the window
+  too, as in the new Windows core of PR #467. The frame is made, when the game
+  starts, as wide as the wider of the window's shape and the display's, so the
+  window can later be made as wide as the display, or go full screen with
+  Alt+Enter, and the picture fills it. A window narrower than the frame shows
+  its middle at the full height of the window: the race, drawn wider rather
+  than squeezed (hor+), loses only its sides, the race HUD's corner pieces move
+  in to the window's edges, and the 16:9 menus fill the window's height as
+  before. No window shows less than the 16:9 middle: a 4:3 or upright window
+  shows that with black above and below. A two-player split race keeps its
+  whole picture, with black above and below. A window wider than the frame
+  shows all of it with black bars at the sides: restart the game to draw a
+  wider shape than it started with (the title reads its screen width once,
+  when it creates its graphics device: the width is copied into its own
+  graphics object, its 2D screen size and its cameras' default aspect, and a
+  race lays out its views from it, so changing it while the game runs is not
+  done). A ratio set with `SFR_ASPECT_RATIO` is kept, and a window of another
+  shape shows all of it with black bars, as before. The frame's width is in
+  the log's `NATIVE_ASPECT` line (`source=window+display` when the display's
+  shape was the wider).
+
+  The cost: a window that starts narrower than the display draws the
+  display's shape all the time, even while it shows only the middle. On a
+  16:9 display nothing changes for a 16:9 or narrower window; a 16:9 window on
+  a 32:9 display draws twice the pixels it shows. Screenshots (F12) save the
+  whole frame, sides included.
 
 Minimizing the window changes nothing: the game skips drawing while it is
 minimized and comes back at the same size. The log has a line for each

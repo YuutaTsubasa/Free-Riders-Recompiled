@@ -16,7 +16,9 @@
 // The constants are 32 words, the 128 bytes of push constants every Vulkan
 // device has: the sampled area as two floats, then pairs of half floats
 // (touch_controls.h, pack_touch_overlay): the two knobs, then two words per
-// circle, (x, y) and (radius, state).
+// circle, (x, y) and (radius, state). The word after the circles is the
+// sampled area's left edge as a float (blit_origin_word): a window narrower
+// than a wide frame shows its middle.
 
 #define CIRCLES 11
 struct BlitConstants {
@@ -43,7 +45,7 @@ Vertex vertexMain(uint index : SV_VertexID) {
     const float2 corner = float2((index << 1) & 2, index & 2);
     Vertex vertex;
     vertex.position = float4(corner * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    vertex.texCoord = corner * g_Area;
+    vertex.texCoord = float2(asfloat(g_Circles[5].z), 0.0) + corner * g_Area;
     vertex.image = corner;
     return vertex;
 }
