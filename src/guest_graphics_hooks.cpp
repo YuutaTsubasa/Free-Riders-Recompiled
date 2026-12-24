@@ -1196,6 +1196,28 @@ SFR_GRAPHICS_HOST_HOOK(sub_824E65A0) {
 // command buffer and appends a draw. The device shadow mirrors those GPU
 // registers, so the native draw reads its state from the same fields.
 // Shared native draw: count vertices of stride bytes (guest byte order).
+// The x/y bounds of a draw's positions (the first two floats of each
+// vertex), read from the title's own big-endian vertices. The host copy the
+// draw keeps (NativeDraw::vertices) is in the renderer's upload ring or a
+// kept vertex buffer, write-combined memory that is fast to write and very
+// slow to read: on a frame wider than 16:9 every draw onto the back buffer
+// was scanned there to find a full-screen quad, and a Vulkan race at 21:9
+// spent about 14 ms a frame on it (D3D12 about 1.4 ms).
+struct VertexBounds { float lo[2]={1e30f,1e30f}, hi[2]={-1e30f,-1e30f}; };
+static VertexBounds vertex_bounds(std::span<const uint8_t> vertices, uint32_t stride, uint32_t count) {
+    VertexBounds bounds;
+    for(uint32_t v=0;v<count;++v) {
+        uint32_t words[2];
+        std::memcpy(words,vertices.data()+size_t(v)*stride,8);
+        for(int a=0;a<2;++a) {
+            const float value=std::bit_cast<float>(__builtin_bswap32(words[a]));
+            bounds.lo[a]=(std::min)(bounds.lo[a],value);
+            bounds.hi[a]=(std::max)(bounds.hi[a],value);
+        }
+    }
+    return bounds;
+}
+
 // The race HUD's corner pieces, by the title function that draws them
 // (race_hud_owners.h). -1 left edge, +1 right edge, race_hud_by_half, or 0:
 // stays in the middle.
@@ -1713,15 +1735,11 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
         const bool full_view=view.x==0.0f && view.y==0.0f && view.width>=float(logical_width);
         // A quad that covers the whole 1280x720 layout (a fade to black, a flash)
         // must keep covering the whole wide frame.
+        // (Read from the title's vertices, vertex_bounds: the same values.)
         bool fullscreen_quad=false;
-        if(draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 &&
+        if(draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 && stride>=8 &&
            draw.vertices.size()>=size_t(draw.vertex_count)*draw.stride) {
-            float lo[2]={1e30f,1e30f},hi[2]={-1e30f,-1e30f};
-            for(uint32_t v=0;v<draw.vertex_count;++v) {
-                float xy[2];
-                std::memcpy(xy,draw.vertices.data()+size_t(v)*draw.stride,8);
-                for(int a=0;a<2;++a) { lo[a]=(std::min)(lo[a],xy[a]); hi[a]=(std::max)(hi[a],xy[a]); }
-            }
+            const auto [lo,hi]=vertex_bounds(vertices,stride,draw.vertex_count);
             fullscreen_quad=lo[0]<=40.0f && hi[0]>=layout_width-40.0f && lo[1]<=40.0f && hi[1]>=layout_height-40.0f;
         }
         // A widened two-player race (aspect::race_layout_width) is stretched
@@ -1753,19 +1771,14 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
             constexpr uint32_t race_flag=0x83E52F8C;
             if(sfr::aspect::hud_anchor() && memory.load<uint32_t>(race_flag)!=0 && uint32_t(ctx.lr)==0x824C08A4) {
                 int side=race_hud_side(memory,ctx.r1.u32,two_player_race);
-                if(side==race_hud_by_half && draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 &&
+                if(side==race_hud_by_half && draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 && stride>=8 &&
                    draw.vertices.size()>=size_t(draw.vertex_count)*draw.stride) {
                     // One function drawing a piece at each edge (the speed gauge's
                     // effects; in a two-player race each player's gauge; a Grand
                     // Prix mission's counters): its own half of the title's
                     // 1280-wide layout says which.
-                    float lo=1e30f,hi=-1e30f;
-                    for(uint32_t v=0;v<draw.vertex_count;++v) {
-                        float x;
-                        std::memcpy(&x,draw.vertices.data()+size_t(v)*draw.stride,4);
-                        lo=(std::min)(lo,x); hi=(std::max)(hi,x);
-                    }
-                    side=sfr::race_hud::half_side(lo,hi,float(layout_width));
+                    const auto [lo,hi]=vertex_bounds(vertices,stride,draw.vertex_count);
+                    side=sfr::race_hud::half_side(lo[0],hi[0],float(layout_width));
                 }
                 if(side==-1 || side==+1)
                     draw.shared.screen_space_offset[0]=float(side)*
@@ -1849,14 +1862,9 @@ static bool native_draw(PPCContext& ctx, uint32_t source, uint32_t device, uint3
             // the calibration also the cones and the player) use the whole frame; the
             // cameras were built for it, so nothing is cut at the 16:9 edges.
             bool backdrop=lr==0x828097d8u;
-            if(!backdrop && draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 &&
+            if(!backdrop && draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 && stride>=8 &&
                draw.vertices.size()>=size_t(draw.vertex_count)*draw.stride) {
-                float lo[2]={1e30f,1e30f},hi[2]={-1e30f,-1e30f};
-                for(uint32_t v=0;v<draw.vertex_count;++v) {
-                    float xy[2];
-                    std::memcpy(xy,draw.vertices.data()+size_t(v)*draw.stride,8);
-                    for(int a=0;a<2;++a) { lo[a]=(std::min)(lo[a],xy[a]); hi[a]=(std::max)(hi[a],xy[a]); }
-                }
+                const auto [lo,hi]=vertex_bounds(vertices,stride,draw.vertex_count);
                 backdrop=lo[0]<=40.0f && hi[0]>=float(view)-40.0f && lo[1]<=40.0f && hi[1]>=layout_height-40.0f;
                 // The drifting light chips are small projected sprites of the same
                 // call site as the menu's ring and icons (which are 32 or 160 wide).
