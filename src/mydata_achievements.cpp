@@ -305,8 +305,10 @@ SFR_MENU_HOOK(sub_82470AF8) {
 }
 
 PPC_FUNC_IMPL(__imp__sub_8244D650);
-// A resource's pointer pool loaded: note whether it named our icon.
-SFR_MENU_HOOK(sub_8244D650) {
+// A resource's pointer pool loaded: note whether it named our icon. (A
+// loader, not the menus: it reads guest memory and sets an atomic, so it
+// takes no lock of the menus'.)
+SFR_HOOK(sub_8244D650) {
     named_texture = 0;
     const bool named = icon_named(ctx.r4.u32, uint32_t(ctx.r5.u64 >> 32));
     __imp__sub_8244D650(ctx, base);
