@@ -91,11 +91,14 @@ uint32_t decide_width(uint32_t guest_width, uint32_t guest_height) {
         out_height = size_env("SFR_WINDOW_HEIGHT");
         source = "window";
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(SFR_IOS)
     // A window can be made wider while the game runs or go full screen on
     // the display (Alt+Enter): the frame takes the wider of the window's and
     // the display's shape, and a narrower window shows its middle
-    // (visible_width), as the new Windows core of PR #467 does.
+    // (visible_width), as the new Windows core of PR #467 does. Not on a
+    // phone or tablet: there the frame fills the display, and asking SDL for
+    // the display here would start its video before the orientation hint
+    // (native_graphics.cpp).
     if (out_width && out_height && !fullscreen) {
         const auto [w, h] = primary_display_size();
         if (w && h && uint64_t(w) * out_height > uint64_t(out_width) * h) {
