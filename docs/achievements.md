@@ -24,6 +24,28 @@ the launcher lists them. Issue #288 adds, in the game itself:
 | Keyboard | F1 | Arrow keys | Page Up / Page Down (Home / End) | Esc, Backspace |
 | Touch | tap the notification, or tap with three fingers | drag | | tap outside the page |
 
+The page also opens from the game's own menus: **Main Menu > My Data >
+Achievements**, a third button between % Complete and Records with the trophy
+icon, chosen like the others (A, the word "ok", or the hand on the arrow
+button that comes up). Its name and description are in the game's language
+when its menu font has those letters (English, Japanese, ...), and in English
+otherwise.
+
+How (`src/mydata_achievements.cpp`, ported from knuckleslee's windows-core,
+PR #467, `src/mydata_ach.cpp`): My Data is menu page 9, built by `8245E938`
+from a static record at `82B00E2C` that lists its two buttons. For that
+rebuild only, the record lists a third (action `'ACHV'`, picture 104, the
+Grand Prix trophy `icon\icon_my_comp_gp` of resource 53000's pool). Its name
+and description are two strings, 901 and 902, added to the menu font's string
+table in the font's own glyphs; `8246F2B8` names the button with 901 (and no
+voice line), and `82470AF8` draws 902 in place of 772. `82460668` takes the
+press before the title acts on it, lets the hands go of the button
+(`824574D0`) and opens the page; while the page is open nothing is pressed.
+The log has `MYDATA_ACHIEVEMENTS button ... texts=1 icon=1` once and
+`MYDATA_ACHIEVEMENTS open` on each press. If the record is not the one
+expected, the button is left out (`unavailable reason=page_record`); without
+the letters or the icon it is drawn without them.
+
 Clicking both sticks is used by nothing else in the game, and F1 is no
 default key. While the page is open the game is told the system UI is showing
 (`XN_SYS_UI` 1, as the console did for its Guide) and reads no input

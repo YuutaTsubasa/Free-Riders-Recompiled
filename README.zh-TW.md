@@ -191,7 +191,7 @@ python scripts/prepare_recomp.py
 | 牽手（Tag Race，兩位玩家都按住） | R | LT |
 | 換下一位選手（Relay Race） | Z 或 Tab | A 或 BACK |
 | 手部游標（只認 Kinect 的選單） | I J K L | 右類比 |
-| 成就頁面（打開／關閉） | F1 | L3 + R3（同時按下兩個類比搖桿） |
+| 成就頁面（打開／關閉；也可從主選單 > My Data > Achievements 進入） | F1 | L3 + R3（同時按下兩個類比搖桿） |
 
 Xbox 與 PlayStation 手把都能使用。Android 沒有連接手把時，畫面上的半透明觸控按鈕提供相同的
 操作，比賽中也能左右傾斜手機轉彎。比賽以外，用手指點按鈕以外的地方，Kinect 手部游標就移到那裡

@@ -548,7 +548,7 @@ beside itself. Linux and Android builds, and what each step does, are in
 | Hold hands (Tag Race, both players) | R | LT |
 | Swap in the next racer (Relay Race) | Z or Tab | A or BACK |
 | Hand cursor (Kinect-only menus) | I J K L | Right stick |
-| Achievements page (open / close) | F1 | L3 + R3 (click both sticks) |
+| Achievements page (open / close; also Main Menu > My Data > Achievements) | F1 | L3 + R3 (click both sticks) |
 
 Xbox and PlayStation controllers both work. On Android, translucent touch
 buttons cover the same actions when no controller is connected (punches on
