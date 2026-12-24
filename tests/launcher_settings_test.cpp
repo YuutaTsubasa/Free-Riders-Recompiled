@@ -796,6 +796,28 @@ void screenshot_settings() {
     require(photo.photo_mode && value_of(photo, "SFR_PHOTO_MODE") == "1" &&
                 sfr::format_launcher_settings(photo).find("photo_mode=1\n") != std::string::npos,
             "photo mode chosen reaches the game and survives a save");
+    // F9 is photo mode's: with it on, a screenshot key on F9 gives way...
+    const auto shot_f9 = sfr::parse_launcher_settings("screenshot_key=F9\n");
+    const auto shot_f9_photo = sfr::parse_launcher_settings("screenshot_key=F9\nphoto_mode=1\n");
+    require(!sfr::screenshot_key_taken(shot_f9) && value_of(shot_f9, "SFR_SCREENSHOT_KEY") == "F9" &&
+                sfr::screenshot_key_taken(shot_f9_photo) && sfr::screenshot_key_is_photo_key(shot_f9_photo) &&
+                value_of(shot_f9_photo, "SFR_SCREENSHOT_KEY") == "none" &&
+                value_of(shot_f9_photo, "SFR_PHOTO_MODE") == "1" &&
+                sfr::format_launcher_settings(shot_f9_photo).find("screenshot_key=F9\n") != std::string::npos,
+            "photo mode keeps F9 from the screenshot key, which is kept for when it is off");
+    // ...and a control on F9 keeps it: then the game gets no photo mode.
+    const auto control_f9 = sfr::parse_launcher_settings("player1_keys=a=F9\n");
+    const auto control_f9_photo = sfr::parse_launcher_settings("player1_keys=a=F9\nphoto_mode=1\n");
+    require(sfr::controls_use_key(control_f9, sfr::photo_mode_key) && !sfr::photo_key_taken(control_f9) &&
+                sfr::photo_key_taken(control_f9_photo) && control_f9_photo.photo_mode &&
+                value_of(control_f9_photo, "SFR_PHOTO_MODE") == "0" && !sfr::photo_key_taken(photo) &&
+                !sfr::controls_use_key(defaults, sfr::photo_mode_key),
+            "a control on F9 keeps it, and photo mode stays off");
+    // Both on F9: the control has it, so the reason is the control's.
+    const auto both_f9 = sfr::parse_launcher_settings("player1_keys=a=F9\nscreenshot_key=F9\nphoto_mode=1\n");
+    require(sfr::screenshot_key_taken(both_f9) && sfr::photo_key_taken(both_f9) &&
+                value_of(both_f9, "SFR_SCREENSHOT_KEY") == "none" && value_of(both_f9, "SFR_PHOTO_MODE") == "0",
+            "a control on F9 keeps it from both");
 #endif
     const auto bad = sfr::parse_launcher_settings("screenshot_key=Nope\nscreenshot_format=bmp\n");
     require(bad.screenshot_key == 0x7B && bad.screenshot_format == "png", "unknown values keep the defaults");

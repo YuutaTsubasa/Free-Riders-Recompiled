@@ -19,6 +19,12 @@ tested in `tests/photo_mode_test.cpp`) and `photo_present` / `photo_draw` in
   interpolation's `race_running`), and not a split-screen frame. F9 anywhere
   else is refused (`PHOTO_MODE refused` in game.log).
 - No pad button, touch or Kinect gesture enters it: a race can't fall into it.
+- F9 is photo mode's alone while it is on. The launcher refuses F9 for the
+  screenshot key and for a player's keys (an error sound and the reason).
+  Settings that already have it: a screenshot key on F9 gives way (the game
+  gets none, kept for when photo mode is off); a control on F9 keeps it, as
+  with the screenshot key, and the game then gets no photo mode. The launcher
+  says which under that row.
   His core entered from the pause ring, where it took the Kinect Guide item's
   place; that ring is not ported.
 

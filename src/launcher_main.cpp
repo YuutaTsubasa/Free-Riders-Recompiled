@@ -180,7 +180,7 @@ enum Text {
     MotionBlurLabel, MotionBlurHint,
     SectionScreenshots, ScreenshotsHint, ScreenshotKey, ScreenshotKeyHint, ScreenshotKeyTaken, ScreenshotPad,
     ScreenshotPadHint, ScreenshotFormat, ScreenshotFormatHint, ScreenshotFolder, ScreenshotFolderHint,
-    PhotoMode, PhotoModeHint,
+    PhotoMode, PhotoModeHint, PhotoKeyTaken, ScreenshotKeyPhoto, BindingPhotoKey,
     TextCount
 };
 
@@ -724,6 +724,11 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
      "B or Esc goes back to the pause menu.",
      "單人比賽暫停時，按 F9 進入自由視角，HUD 和暫停選單會隱藏。用左搖桿或 W A S D 移動、右搖桿或 I J K L "
      "轉動視角；按 Start 或 Enter 存一張截圖，按 B 或 Esc 回到暫停選單。"},
+    {"F9 is one of a player's controls, so photo mode stays off. Choose another key for that control to use it.",
+     "F9 是玩家的操作按鍵，所以拍照模式不會開啟。把那個操作改成別的鍵就能使用。"},
+    {"F9 opens photo mode, so it can't also take screenshots.", "F9 用來開啟拍照模式，不能同時當截圖按鍵。"},
+    {"F9 opens photo mode. Turn photo mode off in Screenshots to use it for a control.",
+     "F9 用來開啟拍照模式。要把它當操作按鍵，請先在「截圖」關閉拍照模式。"},
 }};
 
 int language = 0;
@@ -2982,6 +2987,8 @@ struct Launcher {
     sfr::InputBindings bindings[2];
     bool bindings_read = false;
     int binding_set = 0;   // 0: 1P keys, 1: 1P pad, 2: 2P keys, 3: 2P pad
+    // When F9 was last refused for a control (photo mode keeps it).
+    std::chrono::steady_clock::time_point binding_photo_refused{};
     int capturing = -1;    // the action waiting for a press, or -1
     bool capture_frame = false;  // stays true through the frame that accepts a binding
     sfr::PadButtonCapture pad_capture;
@@ -3473,7 +3480,11 @@ struct Launcher {
         sfr::InputBindings& player = bindings[binding_set / 2];
         ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
         ImGui::PushTextWrapPos(content_width);
-        ImGui::TextUnformatted(wrapped(tr(keys ? BindingsHint : SticksFixed), room_to(content_width)).c_str());
+        // F9 refused (photo mode keeps it) shows why for a moment.
+        const bool photo_refused =
+            keys && std::chrono::steady_clock::now() - binding_photo_refused < std::chrono::seconds(3);
+        ImGui::TextUnformatted(
+            wrapped(tr(photo_refused ? BindingPhotoKey : keys ? BindingsHint : SticksFixed), room_to(content_width)).c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0, 6 * scale));
@@ -3495,9 +3506,12 @@ struct Launcher {
             const sfr::InputAction action = sfr::InputAction(capturing);
             if (keys) {
                 if (const int key = captured_key()) {
-                    player[action] = key;
+                    // Photo mode's F9, while it is on, is refused.
+                    const bool photo = settings.photo_mode && key == sfr::photo_mode_key;
+                    if (photo) binding_photo_refused = std::chrono::steady_clock::now();
+                    else player[action] = key;
                     capturing = -1;
-                    ::play(sfr::UiSound::confirm);
+                    ::play(photo ? sfr::UiSound::error : sfr::UiSound::confirm);
                 }
             } else if (const auto source = pad_capture.update(sfr::poll_pad_buttons())) {
                 player.from(action) = *source;
@@ -3517,6 +3531,7 @@ struct Launcher {
     // key a player's controls use is refused: the game would see both.
     static constexpr int capturing_screenshot_key = 1000;
     std::chrono::steady_clock::time_point screenshot_key_refused{};
+    bool screenshot_refused_for_photo = false;
     void screenshot_settings() {
         settings_section(SectionScreenshots);
         ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
@@ -3527,9 +3542,14 @@ struct Launcher {
         ImGui::Dummy(ImVec2(0, 4 * scale));
         const float button_width = 200 * scale;
         const bool waiting = capturing == capturing_screenshot_key;
-        const bool refused = std::chrono::steady_clock::now() - screenshot_key_refused < std::chrono::seconds(3) ||
-                             sfr::screenshot_key_taken(settings);
-        setting_row(tr(ScreenshotKey), tr(refused ? ScreenshotKeyTaken : ScreenshotKeyHint), button_width, scale, [&] {
+        const bool just_refused = std::chrono::steady_clock::now() - screenshot_key_refused < std::chrono::seconds(3);
+        const bool refused = just_refused || sfr::screenshot_key_taken(settings);
+        // Why: a player's control has it, or photo mode's F9.
+        const bool for_photo = just_refused ? screenshot_refused_for_photo
+                                            : sfr::screenshot_key_is_photo_key(settings) &&
+                                                  !sfr::controls_use_key(settings, settings.screenshot_key);
+        setting_row(tr(ScreenshotKey), tr(!refused ? ScreenshotKeyHint : for_photo ? ScreenshotKeyPhoto : ScreenshotKeyTaken),
+                    button_width, scale, [&] {
             char id[96];
             std::snprintf(id, sizeof id, "%s##screenshot_key",
                           waiting ? tr(PressKey)
@@ -3549,8 +3569,10 @@ struct Launcher {
                 for (const auto& player : bindings)
                     for (size_t action = 0; action < sfr::input_action_count; ++action)
                         used |= player[sfr::InputAction(action)] == key;
-                if (used) {
+                const bool photo = !used && settings.photo_mode && key == sfr::photo_mode_key;
+                if (used || photo) {
                     screenshot_key_refused = std::chrono::steady_clock::now();
+                    screenshot_refused_for_photo = photo;
                     ::play(sfr::UiSound::error);
                 } else {
                     settings.screenshot_key = key;
@@ -3581,7 +3603,9 @@ struct Launcher {
             }
         });
         // Photo mode (photo_mode.h; knuckleslee's, PR #467): off unless chosen.
-        setting_row(tr(PhotoMode), tr(PhotoModeHint), ImGui::GetFrameHeight() * 1.9f, scale,
+        // F9 kept by a player's controls: they keep it, and photo mode stays off.
+        setting_row(tr(PhotoMode), tr(sfr::photo_key_taken(settings) ? PhotoKeyTaken : PhotoModeHint),
+                    ImGui::GetFrameHeight() * 1.9f, scale,
                     [&] { toggle("##photo_mode", &settings.photo_mode); });
         ImGui::Dummy(ImVec2(0, 6 * scale));
         ImGui::PushID("screenshot_directory");

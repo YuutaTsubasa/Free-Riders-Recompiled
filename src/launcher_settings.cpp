@@ -454,16 +454,26 @@ KinectDepthChoice launcher_kinect_depth_choice(const LauncherSettings& s) {
     return choice;
 }
 
-bool screenshot_key_taken(const LauncherSettings& s) {
-    if (!s.screenshot_key) return false;
+bool controls_use_key(const LauncherSettings& s, int key) {
+    if (!key) return false;
     for (uint32_t player = 0; player < 2; ++player) {
         InputBindings bindings = default_bindings(player);
         read_keys(player ? s.player2_keys : s.player1_keys, bindings);
         for (size_t action = 0; action < input_action_count; ++action)
-            if (bindings[InputAction(action)] == s.screenshot_key) return true;
+            if (bindings[InputAction(action)] == key) return true;
     }
     return false;
 }
+
+bool screenshot_key_is_photo_key(const LauncherSettings& s) {
+    return s.photo_mode && s.screenshot_key == photo_mode_key;
+}
+
+bool screenshot_key_taken(const LauncherSettings& s) {
+    return controls_use_key(s, s.screenshot_key) || screenshot_key_is_photo_key(s);
+}
+
+bool photo_key_taken(const LauncherSettings& s) { return s.photo_mode && controls_use_key(s, photo_mode_key); }
 
 std::vector<std::pair<std::string, std::string>> game_environment(const LauncherSettings& s,
                                                                const std::filesystem::path& directory) {
@@ -636,7 +646,7 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
                                                ? s.screenshot_directory
                                                : (directory / s.screenshot_directory).lexically_normal())},
         {"SFR_SCREENSHOT_FORMAT", s.screenshot_format},
-        {"SFR_PHOTO_MODE", s.photo_mode ? "1" : "0"},
+        {"SFR_PHOTO_MODE", s.photo_mode && !photo_key_taken(s) ? "1" : "0"},
 #endif
     };
     // Test options (test_options.h): only those chosen, and only where they
