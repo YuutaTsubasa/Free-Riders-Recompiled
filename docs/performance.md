@@ -3329,3 +3329,34 @@ the end. The title's captured frames differ from 0.10.79's in which frame of
 its animation and sparkles they caught; with it off they differ the same way
 (110 consecutive title frames of an on and an off run are identical), so
 that is not from where the present runs.
+
+## 2026-12-24: Wide frames read draw positions from write-combined memory
+
+A Vulkan race with Aspect Ratio Auto at 21:9 drew late: the main thread's
+`draw_ms` (time inside the native draw hook) was 14.7 ms a frame against
+1.0 ms at 16:9, and about half the frames took more than 20 ms. It follows
+the frame's logical width, not its pixels:
+
+| run (Dolphin Resort, presents 15100 to 16800) | draw_ms | frames over 20 ms |
+| --- | --- | --- |
+| Vulkan 1280x720 (16:9) | 1.04 | 5 / 1701 |
+| Vulkan 16:9 at 1472x828 (as many pixels as 21:9) | 1.09 | 5 / 1701 |
+| Vulkan 1680x720 (21:9) | 14.70 | 910 / 1700 |
+| Vulkan 21:9 at 1276x548 (Render Size 76%) | 14.80 | 891 / 1700 |
+| D3D12 1280x720 | 0.99 | 4 / 1701 |
+| D3D12 1680x720 | 2.47 | 10 / 1701 |
+
+Timers around the hook's parts put all of it between the texture lookups and
+the blend state: on a frame wider than 16:9, every draw onto the back buffer
+had its vertices scanned for a full-screen quad (a fade that must cover the
+wide frame). The scan read the draw's host copy, which is in the renderer's
+upload ring or a kept vertex buffer: write-combined memory, fast to write and
+very slow to read (see the 2026-09-21 section). Vulkan's mapping of it reads
+slower still. The bounds are now read from the title's own big-endian
+vertices (`vertex_bounds` in `guest_graphics_hooks.cpp`), the same values,
+for that scan and for the race HUD's and menu backdrop's bounds:
+
+| run | draw_ms | frames over 20 ms |
+| --- | --- | --- |
+| Vulkan 1680x720 | 1.14 | 6 / 1701 |
+| D3D12 1680x720 | 1.01 | 5 / 1701 |
