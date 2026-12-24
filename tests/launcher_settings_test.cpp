@@ -785,6 +785,18 @@ void screenshot_settings() {
                 !sfr::screenshot_key_taken(defaults),
             "a key the controls use is not also the screenshot key");
 #endif
+    // Photo mode: off unless chosen, and never on a phone.
+    require(!defaults.photo_mode && written.find("photo_mode=0\n") != std::string::npos &&
+                value_of(defaults, "SFR_PHOTO_MODE") == "0",
+            "photo mode starts off");
+    const auto photo = sfr::parse_launcher_settings("photo_mode=1\n");
+#if defined(__ANDROID__) || defined(SFR_IOS)
+    require(photo.photo_mode && value_of(photo, "SFR_PHOTO_MODE") == "0", "a phone has no photo key");
+#else
+    require(photo.photo_mode && value_of(photo, "SFR_PHOTO_MODE") == "1" &&
+                sfr::format_launcher_settings(photo).find("photo_mode=1\n") != std::string::npos,
+            "photo mode chosen reaches the game and survives a save");
+#endif
     const auto bad = sfr::parse_launcher_settings("screenshot_key=Nope\nscreenshot_format=bmp\n");
     require(bad.screenshot_key == 0x7B && bad.screenshot_format == "png", "unknown values keep the defaults");
 }

@@ -245,6 +245,10 @@ struct LauncherSettings {
     bool screenshot_pad = true;
     std::filesystem::path screenshot_directory;
     std::string screenshot_format = "png";
+    // Photo mode (photo_mode.h; knuckleslee's, PR #467): F9 in a paused
+    // one-player race opens a free camera (SFR_PHOTO_MODE). Off by default,
+    // and not on phones, which have no key for it.
+    bool photo_mode = false;
     // Online play through this project's own server (live_service.h): this
     // device hosts it (SFR_LIVE_HOST) or connects to online_server
     // (SFR_LIVE_SERVER, host[:port]); online_name is the gamertag shown

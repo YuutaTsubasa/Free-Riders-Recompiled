@@ -75,6 +75,9 @@ What works today:
 - Screenshots on a key (F12 by default) or a controller's Share button, saved
   as PNG or JPEG in your Pictures folder without slowing the game
   ([Screenshots](docs/screenshots.md)).
+- Photo mode, turned on in the launcher: F9 in a paused one-player race gives
+  a free camera with the HUD and the pause menu hidden
+  ([Photo mode](docs/photo-mode.md)).
 
 Known limits:
 

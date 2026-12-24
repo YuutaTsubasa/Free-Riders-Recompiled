@@ -55,7 +55,10 @@ void set_input_held(bool held);
 // nothing the player's input would move. Kept apart from set_input_held so
 // that neither lets go of the other's hold.
 void set_loading_input_held(bool held);
-// Either hold.
+// The same while photo mode is up, and until what left it is let go
+// (photo_mode.h): its own, for the same reason.
+void set_photo_input_held(bool held);
+// Any hold.
 bool input_held();
 
 class NativeInput {

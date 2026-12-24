@@ -1170,6 +1170,12 @@ uint16_t nui_pad_buttons_through_hold() {
 }
 
 bool host_key_down(int key) { return input().key_down(key); }
+GamepadState host_pads_through_hold() {
+    GamepadState merged;
+    for (uint32_t user = 0; user < 4; ++user)
+        if (const auto pad = input().pad_through_hold(user)) merged = merge_gamepads(merged, *pad);
+    return merged;
+}
 bool host_share_down() { return input().share_down(); }
 
 GamepadState nui_gamepad() {

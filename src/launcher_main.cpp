@@ -180,6 +180,7 @@ enum Text {
     MotionBlurLabel, MotionBlurHint,
     SectionScreenshots, ScreenshotsHint, ScreenshotKey, ScreenshotKeyHint, ScreenshotKeyTaken, ScreenshotPad,
     ScreenshotPadHint, ScreenshotFormat, ScreenshotFormatHint, ScreenshotFolder, ScreenshotFolderHint,
+    PhotoMode, PhotoModeHint,
     TextCount
 };
 
@@ -717,6 +718,12 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"Screenshot folder", "截圖資料夾"},
     {"Where screenshots are saved. Empty uses Free Riders Recompiled in your Pictures folder.",
      "截圖存放的位置。留空會存到「圖片」資料夾裡的 Free Riders Recompiled。"},
+    {"Photo mode", "拍照模式"},
+    {"While a one-player race is paused, F9 opens a free camera with the HUD and the pause menu hidden. Move "
+     "with the left stick or W A S D, look with the right stick or I J K L; Start or Enter saves a screenshot, "
+     "B or Esc goes back to the pause menu.",
+     "單人比賽暫停時，按 F9 進入自由視角，HUD 和暫停選單會隱藏。用左搖桿或 W A S D 移動、右搖桿或 I J K L "
+     "轉動視角；按 Start 或 Enter 存一張截圖，按 B 或 Esc 回到暫停選單。"},
 }};
 
 int language = 0;
@@ -3573,6 +3580,9 @@ struct Launcher {
                 ImGui::EndCombo();
             }
         });
+        // Photo mode (photo_mode.h; knuckleslee's, PR #467): off unless chosen.
+        setting_row(tr(PhotoMode), tr(PhotoModeHint), ImGui::GetFrameHeight() * 1.9f, scale,
+                    [&] { toggle("##photo_mode", &settings.photo_mode); });
         ImGui::Dummy(ImVec2(0, 6 * scale));
         ImGui::PushID("screenshot_directory");
         ImGui::PushFont(fonts.heading);

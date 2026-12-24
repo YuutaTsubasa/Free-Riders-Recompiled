@@ -43,6 +43,7 @@ Kinect v2 目前屬實驗性支援，仍待實機驗證。
 - Windows 可選擇使用 webcam 控制 1P：估算 3D 骨架、手把自動接手，以及獨立骨架 Debug 視窗。
 - 實驗性 VRM Avatar 模型：可在啟動器選擇自己的模型，搭配遊戲動畫與手持道具。
 - HedgeModManager 格式的檔案替換模組，在啟動器的「模組」分頁管理（[Mods](docs/mods.md)）。
+- 拍照模式，在啟動器打開：單人比賽暫停時按 F9 進入自由視角，HUD 和暫停選單會隱藏（[Photo mode](docs/photo-mode.md)）。
 
 已知限制：
 
