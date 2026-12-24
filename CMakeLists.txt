@@ -1824,6 +1824,8 @@ if(SFR_BUILD_DIAGNOSTIC)
         # The achievement notification and page (Issue #288); text through
         # Dear ImGui's copy of stb_truetype when it is there.
         target_sources(${game} PRIVATE src/achievement_overlay.cpp src/achievement_progress.cpp src/achievement_toast.cpp src/overlay_canvas.cpp)
+        # ... and its entry in the game's My Data menu (PR #467's port).
+        target_sources(${game} PRIVATE src/mydata_achievements.cpp)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/imgui/imstb_truetype.h")
             set_source_files_properties(src/overlay_canvas.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/tools/imgui")
         endif()
