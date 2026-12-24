@@ -52,6 +52,21 @@ int dialog_choice(uint16_t pressed, uint32_t layout);
 // Items a pressed D-pad left (-1) or right (+1) turns a ring menu, or 0.
 int ring_step(uint16_t pressed);
 
+// The left stick as the D-pad in a menu (knuckleslee's core does the same).
+// Past half way (16384) along an axis it holds that direction until it comes
+// back inside the stick's dead zone (7849), so a stick resting near half way
+// does not flicker. Like the D-pad it is one step a push: neither repeats
+// while held (NuiPadEdges). update gives the D-pad buttons the stick holds;
+// none while off (a race, where the stick steers, or while something else
+// moves the cursor), and a push held through off counts only once the stick
+// has come back and is pushed again.
+class MenuStickPad {
+public:
+    uint16_t update(int16_t x, int16_t y, bool off);
+private:
+    uint16_t held_=0, blocked_=0;
+};
+
 // Menu command (82454848) of a shortcut button type (33, 34, 35: the parts
 // shop and its pages), or 0.
 uint32_t menu_shortcut_command(uint32_t type);

@@ -11,6 +11,7 @@
 | A | 說「ok」（選取目前的項目）；是非對話框選 ✓ |
 | B | 說「back」（返回）；是非對話框選 ✗ |
 | 十字鍵 | 說「up」「down」「left」「right」（轉動選單圓環、移動焦點） |
+| 左類比 | 跟十字鍵一樣（`MenuStickPad`，knuckleslee 的核心也這樣做）：推過一半算按一下，回到中央附近（死區內）才能再按；跟十字鍵一樣按住不會連續移動。比賽中（左類比是轉彎）、右類比正在移動手、滑鼠或手指正指著游標、或是攝影機或 Kinect 的身體在操作時不算 |
 | X | 說「next」（有 Next 按鈕的頁面用；教學關的分段選單不認它，用 A）；是非對話框與單一按鈕對話框中和 A 一樣是確認（同 No Kinect Patch，Issue #109） |
 
 已驗證的流程（全程只用按鍵）：標題 START → Omochao 對話框 B（✗）→ Main Menu →
@@ -142,5 +143,4 @@ NUI_MENU_STATE frame=9500 state=6 action=0        waited=0xfee2bbd0 waited20=2
 
 ## 尚未處理
 
-- 左類比不會說方向。
 - 比賽中的操作見 [用手把進行比賽](race-controls.md)。

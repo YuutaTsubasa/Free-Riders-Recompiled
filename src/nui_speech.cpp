@@ -80,6 +80,19 @@ int ring_step(uint16_t pressed) {
     return left==right ? 0 : (left ? -1 : 1);
 }
 
+uint16_t MenuStickPad::update(int16_t x, int16_t y, bool off) {
+    constexpr int press=16384, release=7849;
+    const auto axis=[&](int value, uint16_t negative, uint16_t positive) -> uint16_t {
+        if(value>press || ((held_ & positive) && value>release)) return positive;
+        if(value<-press || ((held_ & negative) && value<-release)) return negative;
+        return 0;
+    };
+    held_=uint16_t(axis(x,gamepad_button::dpad_left,gamepad_button::dpad_right) |
+                   axis(y,gamepad_button::dpad_down,gamepad_button::dpad_up));
+    blocked_=off ? held_ : uint16_t(blocked_ & held_);
+    return off ? 0 : uint16_t(held_ & ~blocked_);
+}
+
 uint32_t menu_shortcut_command(uint32_t type) {
     switch(type) {
     case 33: return 15;
