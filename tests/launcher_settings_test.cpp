@@ -785,6 +785,16 @@ void screenshot_settings() {
                 !sfr::screenshot_key_taken(defaults),
             "a key the controls use is not also the screenshot key");
 #endif
+    // Pad swimming: the No Kinect Patch's unless the original is chosen.
+    require(defaults.pad_swimming == "no_kinect_patch" && written.find("pad_swimming=no_kinect_patch\n") != std::string::npos &&
+                value_of(defaults, "SFR_PAD_SWIMMING") == "no_kinect_patch",
+            "pad swimming starts as the No Kinect Patch's");
+    const auto original_swim = sfr::parse_launcher_settings("pad_swimming=original\n");
+    require(original_swim.pad_swimming == "original" && value_of(original_swim, "SFR_PAD_SWIMMING") == "original" &&
+                sfr::parse_launcher_settings(sfr::format_launcher_settings(original_swim)).pad_swimming == "original",
+            "original pad swimming reaches the game and survives a save");
+    require(sfr::parse_launcher_settings("pad_swimming=fast\n").pad_swimming == "no_kinect_patch",
+            "an unknown pad swimming keeps the default");
     // Photo mode: off unless chosen, and never on a phone.
     require(!defaults.photo_mode && written.find("photo_mode=0\n") != std::string::npos &&
                 value_of(defaults, "SFR_PHOTO_MODE") == "0",

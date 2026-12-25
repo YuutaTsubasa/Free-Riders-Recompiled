@@ -181,6 +181,7 @@ enum Text {
     SectionScreenshots, ScreenshotsHint, ScreenshotKey, ScreenshotKeyHint, ScreenshotKeyTaken, ScreenshotPad,
     ScreenshotPadHint, ScreenshotFormat, ScreenshotFormatHint, ScreenshotFolder, ScreenshotFolderHint,
     PhotoMode, PhotoModeHint, PhotoKeyTaken, ScreenshotKeyPhoto, BindingPhotoKey,
+    PadSwimming, PadSwimmingHint, PadSwimmingNkp, PadSwimmingOriginal,
     TextCount
 };
 
@@ -729,6 +730,12 @@ constexpr std::array<std::array<const char*, 2>, TextCount> texts{{
     {"F9 opens photo mode, so it can't also take screenshots.", "F9 用來開啟拍照模式，不能同時當截圖按鍵。"},
     {"F9 opens photo mode. Turn photo mode off in Screenshots to use it for a control.",
      "F9 用來開啟拍照模式。要把它當操作按鍵，請先在「截圖」關閉拍照模式。"},
+    {"Pad swimming", "手把游泳"},
+    {"How holding X swims in the water. No Kinect Patch style: a stroke as X goes down, then faster the longer you "
+     "hold it. Original: full speed for as long as X is held.",
+     "在水中按住 X 怎麼游。No Kinect Patch 方式：按下時划一下，按越久划得越快。原本的方式：按住 X 就一直全速游。"},
+    {"No Kinect Patch style", "No Kinect Patch 方式"},
+    {"Original (hold X for full speed)", "原本的方式（按住 X 全速）"},
 }};
 
 int language = 0;
@@ -3445,6 +3452,10 @@ struct Launcher {
             });
             ImGui::EndDisabled();
         };
+        // How a pad swims in a race (RaceSwim): the No Kinect Patch's unless
+        // the earlier stroke on every frame is chosen.
+        choice("##pad_swimming", PadSwimming, PadSwimmingHint, settings.pad_swimming,
+               {{"no_kinect_patch", PadSwimmingNkp}, {"original", PadSwimmingOriginal}});
         settings_section(SectionPlayer1);
         choice("##p1device", PlayerOneDevice, PlayerOneDeviceHint, settings.player1_device,
                {{"both", DeviceBoth}, {"gamepad", DeviceGamepad}, {"keyboard", DeviceKeyboard}});

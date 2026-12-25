@@ -223,6 +223,10 @@ struct LauncherSettings {
     std::string player1_device = "both";     // "both", "gamepad" or "keyboard"
     std::string player2_device = "gamepad";  // "gamepad", "keyboard" or "off"
     std::string player1_keys, player1_pad, player2_keys, player2_pad;
+    // How a pad swims in a race (nui_race.h RaceSwim, SFR_PAD_SWIMMING):
+    // "no_kinect_patch" (a stroke as X goes down, faster the longer it is
+    // held) or "original" (a stroke every frame X is held, as before 0.10.84).
+    std::string pad_swimming = "no_kinect_patch";
     // Which controller each player uses, by the name the host lists it under
     // (pad_devices.h). SDL device indices can change when a pad is plugged in.
     // Empty means whichever one the host offers first.
