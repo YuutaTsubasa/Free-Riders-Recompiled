@@ -1436,9 +1436,22 @@ SFR_MENU_HOOK(sub_82494658) {
     auto& memory=*sfr::active_memory;
     __imp__sub_82494658(ctx,base);
     const bool racing=memory.load<uint32_t>(0x83E52F8C)!=0;
-    pressed=edges.update(sfr::nui_gamepad().buttons);
+    // The left stick moves the selection as the D-pad does (MenuStickPad),
+    // only in a menu: not in a race, where it steers, nor while the cursor is
+    // somebody else's: the right stick moving the emulated hand, the mouse or
+    // a finger pointing it (pointer_cursor), or a camera's or a Kinect's body.
+    static sfr::MenuStickPad first_stick, second_stick;
+    const auto hand_moving=[](const sfr::GamepadState& pad) {
+        return std::abs(int(pad.thumb_rx))>8689 || std::abs(int(pad.thumb_ry))>8689;  // its dead zone
+    };
+    const auto first_pad=sfr::nui_gamepad();
+    const bool cursor_taken=(pointer_cursor.load(std::memory_order_relaxed)>>63)!=0 ||
+                            sfr::camera_motion_active() || sfr::nui_body_from_sensor();
+    pressed=edges.update(first_pad.buttons |
+        first_stick.update(first_pad.thumb_lx,first_pad.thumb_ly,racing || cursor_taken || hand_moving(first_pad)));
     const auto second_pad=sfr::second_player_pad();
-    second_pressed=second_edges.update(second_pad ? second_pad->buttons : 0);
+    second_pressed=second_edges.update(second_pad ? uint16_t(second_pad->buttons |
+        second_stick.update(second_pad->thumb_lx,second_pad->thumb_ly,racing || hand_moving(*second_pad))) : 0);
     ++input_frames;
     // Relay Race: "Swap out with the next player" (the menu manager's +0x68
     // bit 0x8) waits for the racer to leave the sensor and somebody new to

@@ -35,6 +35,24 @@ void run() {
     require(sfr::ring_step(button::dpad_left) == -1 && sfr::ring_step(button::dpad_right) == 1 &&
             sfr::ring_step(button::dpad_left | button::dpad_right) == 0 && sfr::ring_step(button::a) == 0,
             "ring steps");
+    {
+        sfr::MenuStickPad stick;
+        require(stick.update(0, 0, false) == 0 && stick.update(10000, 0, false) == 0, "a small push is not a direction");
+        require(stick.update(20000, 0, false) == button::dpad_right && stick.update(-3000, 32767, false) == button::dpad_up &&
+                stick.update(0, -20000, false) == button::dpad_down && stick.update(-20000, 0, false) == button::dpad_left,
+                "past half way the left stick holds that D-pad direction");
+        require(stick.update(-9000, 0, false) == button::dpad_left && stick.update(-7000, 0, false) == 0,
+                "it holds until the stick is back in its dead zone");
+        require(stick.update(-20000, 20000, false) == (button::dpad_left | button::dpad_up), "a diagonal holds both");
+        sfr::NuiPadEdges stick_edges;
+        int steps = 0;
+        for (int frame = 0; frame < 120; ++frame) steps += (stick_edges.update(stick.update(0, -32768, false)) & button::dpad_down) != 0;
+        require(steps == 1, "one step a push, as the D-pad (no repeat while held)");
+        require(stick.update(20000, 0, true) == 0, "nothing while off");
+        require(stick.update(20000, 0, false) == 0, "a push held through off does not count when off ends");
+        stick.update(0, 0, false);
+        require(stick.update(20000, 0, false) == button::dpad_right, "pushed again, it does");
+    }
     require(sfr::menu_shortcut_command(33) == 15 && sfr::menu_shortcut_command(34) == 16 &&
             sfr::menu_shortcut_command(35) == 49 && sfr::menu_shortcut_command(31) == 0, "shortcut commands");
     require(Speech::hear(button::y | button::back, false) == Word::none, "other buttons are silent");
