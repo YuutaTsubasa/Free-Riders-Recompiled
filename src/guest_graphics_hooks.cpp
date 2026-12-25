@@ -1402,7 +1402,10 @@ static bool photo_draw(sfr::NativeDraw& draw, const sfr::NativeShader& vs, const
     auto& memory=*active_memory;
     auto& counts=photo_live::counts;
     const auto& presentation=graphics().presentation();
-    const auto [target_width,target_height]=presentation.target_logical_size();
+    // Plain copies: clang 15 (the Linux build) can't use a structured binding in a lambda.
+    const auto [logical_width,logical_height]=presentation.target_logical_size();
+    const auto target_width=logical_width;
+    const auto target_height=logical_height;
     const bool frame_size=!presentation.target_is_surface() ||
         (target_width==presentation.width() && target_height==presentation.height());
     const uint32_t primary=draw.shared.texture_2d[0];
@@ -1410,7 +1413,9 @@ static bool photo_draw(sfr::NativeDraw& draw, const sfr::NativeShader& vs, const
     bool fullscreen=false;
     if(draw.vertex_count>=3 && draw.stride>=8 && draw.stride<=32 && stride>=8 &&
        vertices.size()>=size_t(draw.vertex_count)*stride) {
-        const auto [lo,hi]=vertex_bounds(vertices,stride,draw.vertex_count);
+        const auto [low,high]=vertex_bounds(vertices,stride,draw.vertex_count);
+        const auto lo=low;
+        const auto hi=high;
         const auto covers=[&](float w,float h) { return lo[0]<=40.0f && hi[0]>=w-40.0f && lo[1]<=40.0f && hi[1]>=h-40.0f; };
         fullscreen=covers(float(aspect::title_layout_width),float(aspect::title_layout_height)) ||
                    covers(float(target_width),float(target_height));
