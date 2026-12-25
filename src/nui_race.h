@@ -85,11 +85,21 @@ uint8_t race_bike_trick_hand(float turn);
 // strokes at once. Held from the press, the strokes come at 0, 1.28, 1.83,
 // 2.25, 2.6, 2.92 s and so on (about the square root of n / 0.6 s for the
 // n-th after the first): six in the first three seconds.
+//
+// The launcher's "Pad swimming" setting (SFR_PAD_SWIMMING) keeps this
+// project's earlier swimming instead: "original" strokes on every original
+// frame X is held, so holding X swims at full speed from the press.
+enum class RaceSwimStyle : uint8_t { no_kinect_patch, original };
+// SFR_PAD_SWIMMING's value: "original", or anything else (unset too) for the
+// No Kinect Patch's.
+RaceSwimStyle race_swim_style(const char* text);
 class RaceSwim {
 public:
+    explicit RaceSwim(RaceSwimStyle style = RaceSwimStyle::no_kinect_patch) : style_(style) {}
     // frames: original frames since the last call. True for a stroke.
     bool update(bool held, float held_seconds, float frames);
 private:
+    RaceSwimStyle style_;
     float meter_ = 1.0f;
 };
 

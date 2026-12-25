@@ -219,6 +219,8 @@ LauncherSettings parse_launcher_settings(const std::string& text) {
             settings.player1_device = value;
         else if (key == "player2_device" && (value == "gamepad" || value == "keyboard" || value == "off"))
             settings.player2_device = value;
+        else if (key == "pad_swimming" && (value == "no_kinect_patch" || value == "original"))
+            settings.pad_swimming = value;
         else if (key == "player1_gamepad" && value.size() <= 128) settings.player1_gamepad = value;
         else if (key == "player2_gamepad" && value.size() <= 128) settings.player2_gamepad = value;
         else if (key == "player1_keys" && value.size() <= 1024) settings.player1_keys = value;
@@ -336,6 +338,7 @@ std::string format_launcher_settings(const LauncherSettings& s) {
         << avatar_entries(s)
         << "player1_device=" << s.player1_device << '\n'
         << "player2_device=" << s.player2_device << '\n'
+        << "pad_swimming=" << s.pad_swimming << '\n'
         << "player1_gamepad=" << s.player1_gamepad << '\n'
         << "player2_gamepad=" << s.player2_gamepad << '\n'
         << "player1_keys=" << s.player1_keys << '\n'
@@ -614,6 +617,7 @@ std::vector<std::pair<std::string, std::string>> game_environment(const Launcher
         {"SFR_PLAYER1_PAD", s.player1_pad},
         {"SFR_PLAYER2_KEYS", s.player2_keys},
         {"SFR_PLAYER2_PAD", s.player2_pad},
+        {"SFR_PAD_SWIMMING", s.pad_swimming},
         // Online play (live_client.h, live_service.h).
         {"SFR_LIVE_HOST", s.online && s.online_host ? "1" : ""},
         {"SFR_LIVE_SERVER", s.online && !s.online_host ? s.online_server : ""},

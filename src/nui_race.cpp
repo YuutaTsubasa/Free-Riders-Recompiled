@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 
 namespace sfr {
 float race_axis(int16_t value, int16_t dead_zone) {
@@ -19,11 +20,18 @@ uint32_t race_reach_bits(const RaceBody& b) {
     return 0;
 }
 
+RaceSwimStyle race_swim_style(const char* text) {
+    return text && std::string_view(text) == "original" ? RaceSwimStyle::original : RaceSwimStyle::no_kinect_patch;
+}
+
 bool RaceSwim::update(bool held, float held_seconds, float frames) {
     if (!held) {
         meter_ = 1.0f;
         return false;
     }
+    // Every original frame (a short step that has not finished one yet
+    // strokes on the step that does).
+    if (style_ == RaceSwimStyle::original) return frames > 0;
     if (meter_ <= 0.5f) meter_ += held_seconds * 0.01f * frames;
     if (meter_ <= 0.5f) return false;
     meter_ = 0.0f;

@@ -1174,10 +1174,17 @@ RACE_DETECTOR(822CD3F0, {
 // would otherwise be reached a part of a frame early. (The half-second
 // stroke this replaced added the same step, so it stroked every frame X was
 // held.)
+// The launcher's "Pad swimming" setting (SFR_PAD_SWIMMING) can keep that
+// earlier stroke on every frame instead (RaceSwimStyle::original).
 namespace { std::unordered_map<uint32_t, sfr::RaceSwim> swims; }
 RACE_DETECTOR(822CE118, {
+    static const sfr::RaceSwimStyle style = [] {
+        const sfr::RaceSwimStyle chosen = sfr::race_swim_style(std::getenv("SFR_PAD_SWIMMING"));
+        std::cerr << "NUI_PAD_SWIMMING style=" << (chosen == sfr::RaceSwimStyle::original ? "original" : "no_kinect_patch") << '\n';
+        return chosen;
+    }();
     const float frames = sfr::race_step_rate() == 60 ? frame_count() : detector_seconds(detector);
-    if (swims[detector].update(b.x_held_seconds > 0, b.x_held_seconds / 60.0f, frames)) {
+    if (swims.try_emplace(detector, style).first->second.update(b.x_held_seconds > 0, b.x_held_seconds / 60.0f, frames)) {
         set_bits(entry(results) + 20, 0x80);
         result = 1;
     }

@@ -70,6 +70,21 @@ void run(float steering_scale) {
             half_strokes += halves.update(true, held, 2.0f);
         }
         require(half_strokes == 6, "the same strokes at 30 fps");
+        // The launcher's "Original" pad swimming: a stroke every frame X is held.
+        require(sfr::race_swim_style("original") == sfr::RaceSwimStyle::original &&
+                    sfr::race_swim_style("no_kinect_patch") == sfr::RaceSwimStyle::no_kinect_patch &&
+                    sfr::race_swim_style(nullptr) == sfr::RaceSwimStyle::no_kinect_patch,
+                "SFR_PAD_SWIMMING picks the style, the No Kinect Patch's unless original");
+        sfr::RaceSwim original(sfr::RaceSwimStyle::original);
+        int original_strokes = 0;
+        held = 0;
+        for (int frame = 0; frame < 60 * 3; ++frame) {
+            held += 1.0f / 60;
+            original_strokes += original.update(true, held, 1.0f);
+        }
+        require(original_strokes == 180 && !original.update(false, 0, 1.0f) && !original.update(true, 0.1f, 0.0f) &&
+                    original.update(true, 0.1f, 1.0f),
+                "original swimming strokes on every frame X is held, none on a step with no whole frame");
         sfr::RaceBody reach;
         reach.right_x = -0.5f;
         require(sfr::race_reach_bits(reach) == 0xA0000000u, "right stick left reaches left");
