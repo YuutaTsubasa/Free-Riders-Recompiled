@@ -1,0 +1,31 @@
+CORE_INPUT_SCRIPT 1 60000
+# Signed-out guest: measured prefix, B declines Omochao, then upstream solo words.
+# Candidate route; the operator must calibrate it live.
+[menu_ready]
+0 pad 0 1 0 0 0 0 0 0 0
+120000 say ok
+382500 say ok
+645000 say ok
+907500 say start
+# Allow 15 seconds for sign-in, guest selection and the Omochao question.
+1807500 pad 0 1 0x2000 0 0 0 0 0 0
+1819500 pad 0 1 0 0 0 0 0 0 0
+# Upstream benchmark solo suffix; 10-second gaps for page transitions.
+2407500 say ok
+3007500 say right
+3607500 say ok
+4207500 say ok
+4807500 say ok
+5407500 say right
+6007500 say ok
+# Claude calibration: extra confirms for character/gear/start pages.
+6607500 say ok
+7207500 say ok
+7807500 say ok
+8407500 say ok
+9007500 say ok
+9607500 say ok
+[race_begin]
+# Hold forward for 61 game seconds, covering the 60-second measurement window.
+0 pad 0 1 0 0 0 0 32767 0 0
+3660000 pad 0 1 0 0 0 0 0 0 0

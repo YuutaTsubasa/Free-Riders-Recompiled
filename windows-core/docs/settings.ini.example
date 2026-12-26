@@ -1,0 +1,67 @@
+# Sonic Free Riders native build: player settings. Copy next to core.exe as settings.ini.
+# Key names follow the upstream launcher's settings.ini where the meaning is the same; unknown keys are ignored.
+# Environment variables (CORE_VSYNC, CORE_RESOLUTION_SCALE, CORE_RENDER_SCALE, CORE_WINDOW_MODE, CORE_WINDOW_SIZE,
+# CORE_ASPECT_RATIO, CORE_ASPECT_OVERRIDE, CORE_UI_ALIGN) override lines here.
+
+# 0 = present immediately (default; lowest latency, may tear); 1 = wait for the display's vertical sync (no tearing).
+vsync=0
+# on = logic stays at 60 Hz and images follow the display (default; vsync is then the pacer's own); off = one image per logic step.
+live_interp=on
+# 1 = borderless full screen (default), 0 = windowed (Alt+Enter toggles while playing).
+fullscreen=1
+# Render Size: 0 = Original (the guest's 720 lines, 1280 wide or the wide width; default); 25..300 in steps of 25 =
+# percent of the initial output.
+# At 5120x1440: 50 = 2560x720, 75 = 3840x1080, 100 = 5120x1440.
+# Each surface side is limited to 16384 pixels. Alt+Enter keeps the startup render scale.
+resolution_scale=0
+# Optional strict integer override, <x>x<y>, each axis 1..4. Overrides resolution_scale even when set in this file.
+# core_render_scale=2x1
+
+# Picture shape: auto (default) renders the game as wide as the window, or the display in full screen (hor+:
+# more of the course at the sides); 16:9 keeps the original picture. A 16:9 or narrower shape always gives 16:9.
+aspect_ratio=auto
+# Optional fixed shape for auto, <w>:<h> (for example 21:9 or 32:9); other window shapes get black bars.
+# aspect_override=21:9
+# Race HUD on a wide picture: edge (default, the left and right HUD groups sit at the window edges) or center (the
+# whole HUD stays in the centred 16:9 area). Menus stay centred with a full-width backdrop either way.
+ui_align=edge
+# Optional windowed client size, <w>x<h> (default 5120x1440).
+# window_size=2560x720
+
+# Offline player 1 and save content: 0 = signed out (default), 1 = local profile.
+# CORE_PROFILE, CORE_PROFILE_NAME and CORE_SAVE_DIRECTORY override these values.
+profile=0
+profile_name=Player
+# Relative paths are beside core.exe; assets remain read-only. Never use the asset directory here.
+save_directory=save
+
+# 1 = show FPS, frame time, GPU time, internal resolution and pending PSOs in the window title (default), 0 = off.
+# Refreshed every 0.5 s while windowed; CORE_TITLE_STATS overrides this value.
+title_stats=1
+
+# BOOT2: top-right panel while shaders and pipelines compile in the background on a first launch.
+boot_progress_overlay=1
+# Panel language: auto follows the Windows display language; or en, ja, zh-tw.
+ui_language=auto
+
+# Achievements (need profile=1). CORE_ACH_NOTIFICATIONS / CORE_ACH_MENU / CORE_ACH_LANGUAGE / CORE_ACH_SOUND override.
+# 1 = show the "Achievement Unlocked" popup (default), 0 = hide it (unlocks are still saved).
+achievement_notifications=1
+# pause = My Data > Achievements (default); hotkey also allows Back (Tab by default) outside race pause; off = no entry or hotkey.
+# Needs CORE_INPUT_LIVE=1. While the list is open the game gets no input; B or Back closes it.
+achievement_menu=pause
+# auto = the game's language (default); or en, ja, de, fr, es, it, zh-tw (zh-tw: headers only, names in English).
+achievement_language=auto
+# 1 = play the game's UI confirm/cancel sound with the popup and the list (default), 0 = silent.
+achievement_sound=1
+
+# Keyboard 1P, throughout the game (CORE_INPUT_LIVE=1). SFR_PLAYER1_KEYS overrides this whole line.
+# Partial bindings keep defaults. Action names and named keys are case-sensitive; letters accept either case.
+# Use none to unbind. Default: arrows = D-pad/left stick, IJKL = right stick, Z/X = A/B, C/V = X/Y,
+# Q/E = LB/RB, R/F = LT/RT, Enter = Start, Tab = Back. Neither thumb button is bound by default.
+# player1_keys=a=Z,b=X,x=C,y=V,start=Enter,back=Tab
+# Photo mode adds Left Shift for unbound R3 and WASD movement only where a key is not already bound.
+# Photo controls: A options, B back/exit, Start screenshot, X Hide UI, Back reset camera/FOV, R3 speed.
+# In options only D-pad, A (next) and B (close) act. Esc no longer closes the boot screen.
+# CORE_TRANSPARENCY_AA: 0/off (default), 3/clear, 1/full; old value 2 is rejected.
+# CORE_SHADOW_GATE_EPS: on (default), off, or existing diagnostic modes; restart to change it.

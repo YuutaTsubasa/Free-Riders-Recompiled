@@ -1,0 +1,28 @@
+CORE_INPUT_SCRIPT 1 60000
+# Signed-out guest prefix from to_race.txt; historical calibration remains in git history.
+# Source-derived GP route; suffix timing still needs Claude's live calibration.
+[menu_ready]
+0 pad 0 1 0 0 0 0 0 0 0
+120000 say ok
+382500 say ok
+645000 say ok
+907500 say start
+# Allow 15 seconds for sign-in, guest selection and the Omochao question.
+1807500 pad 0 1 0x2000 0 0 0 0 0 0
+1819500 pad 0 1 0 0 0 0 0 0 0
+# Offline, then the default World Grand Prix entry (no right turn to Time Attack).
+2407500 say ok
+3007500 say ok
+# Opening story: START centres the hand; release keeps it over SKIP until a page owns it.
+3607500 pad 0 1 0x10 0 0 0 0 0 0
+3619500 pad 0 1 0 0 0 0 0 0 0
+# Default team (page 10 -> 34), then its first mission (button 431 -> scene sequence).
+4207500 say ok
+4807500 say ok
+# The fresh first mission includes story entries before the first race; SKIP those too.
+5407500 pad 0 1 0x10 0 0 0 0 0 0
+5419500 pad 0 1 0 0 0 0 0 0 0
+[race_begin]
+# Hold forward for 61 game seconds, then release (the soak continues to 65 seconds).
+0 pad 0 1 0 0 0 0 32767 0 0
+3660000 pad 0 1 0 0 0 0 0 0 0
