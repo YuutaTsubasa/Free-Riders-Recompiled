@@ -1120,7 +1120,9 @@ static void check_reservation_context(const PPCContext& ctx) {
 // 8-10% of a worker's time on an AYN Thor (Issue #515). The same checks, as
 // often: in full at a context's first reserved access, then every 4096th; in
 // between, that the context is still the one checked, on the thread that
-// checked it, with the same memory and processor block.
+// checked it, with the same memory and processor block. The permit and the
+// thread's records it compares are set once when a guest thread starts its
+// context and cleared when it ends, where the cache is cleared too.
 static uint64_t host_thread_identity() noexcept;
 static GuestThreadState& reservation_state(PPCContext& ctx) {
     GuestThreadState& state = entry_thread_state(ctx);
@@ -5351,6 +5353,7 @@ int main(int argc, char** argv) {
                         sfr::execution_permit = nullptr;
                         sfr::core_permit.reset();
                         sfr::current_context = nullptr;
+                        sfr::guest_thread_state.reservation_context = nullptr;
                         return exit.code;
                     } catch (const sfr::GuestExecutionCancelled&) {
                         // Another thread or shutdown already owns the first failure.
@@ -5372,6 +5375,7 @@ int main(int argc, char** argv) {
                     sfr::execution_permit = nullptr;
                     sfr::core_permit.reset();
                     sfr::current_context = nullptr;
+                    sfr::guest_thread_state.reservation_context = nullptr;
                     return 0;
                 };
             });
@@ -5670,6 +5674,7 @@ int main(int argc, char** argv) {
                       << " memory=" << sfr::parallel_attaches[2] << std::endl;
             sfr::execution_permit = nullptr;
             sfr::current_context = nullptr;
+            sfr::guest_thread_state.reservation_context = nullptr;
         } // Permit released, then workers stopped/joined before their dependencies.
         execution.rethrow_failure();
         std::cerr << "STOP entry returned; no gameplay success is implied\n";
