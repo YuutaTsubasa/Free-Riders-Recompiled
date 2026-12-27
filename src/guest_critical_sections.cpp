@@ -1,6 +1,8 @@
 #include "guest_critical_sections.h"
 #include "critical_section.h"
 #include "guest_memory.h"
+#include "lock_spin.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -12,17 +14,24 @@ namespace sfr {
 namespace { constexpr uint32_t max_recursion = 0x7fffffffu; }
 
 struct GuestCriticalSections::Waiter {
+    Waiter(uint32_t a, uint32_t t) : address(a), thread(t) {}
     uint32_t address, thread;
     bool selected = false, completed = false;
+    // Its own wakeup (Issue #515): a leave wakes only the waiter it selects,
+    // not every thread waiting on any critical section, which then all
+    // queued for the mutex again. ready repeats selected for the waiter's
+    // spin before it sleeps (lock_spin.h), outside the mutex.
+    std::condition_variable wake;
+    std::atomic<bool> ready{false};
 };
 struct GuestCriticalSections::Shared {
     explicit Shared(GuestMemory& value) : memory(value) {}
     GuestMemory& memory;
     std::mutex mutex;
-    std::condition_variable changed;
     std::unordered_map<uint32_t, std::deque<std::shared_ptr<Waiter>>> queues;
     std::unordered_set<uint32_t> active;
-    bool stopping = false;
+    // Written under the mutex; also read by a waiter's spin outside it.
+    std::atomic<bool> stopping{false};
 };
 
 namespace {
@@ -55,6 +64,11 @@ auto queue(GuestCriticalSections::Shared& s, uint32_t address) {
     auto found = s.queues.find(address);
     return found == s.queues.end() ? nullptr : &found->second;
 }
+// Stopping: every waiter, under the mutex (each waits on its own wake).
+void wake_all(GuestCriticalSections::Shared& s) noexcept {
+    for (auto& [address, waiters] : s.queues)
+        for (auto& waiter : waiters) waiter->wake.notify_all();
+}
 State checked(GuestCriticalSections::Shared& s, uint32_t address) {
     State v = read(s, address);
     auto* q = queue(s, address);
@@ -77,7 +91,7 @@ void poison(const std::shared_ptr<GuestCriticalSections::Shared>& s) noexcept {
     if (!s) return;
     std::lock_guard lock(s->mutex);
     s->stopping = true;
-    s->changed.notify_all();
+    wake_all(*s);
 }
 void abandon(const std::shared_ptr<GuestCriticalSections::Shared>& s,
              const std::shared_ptr<GuestCriticalSections::Waiter>& waiter) noexcept {
@@ -85,7 +99,7 @@ void abandon(const std::shared_ptr<GuestCriticalSections::Shared>& s,
     std::lock_guard lock(s->mutex);
     if (!waiter->completed && !s->stopping) {
         s->stopping = true;
-        s->changed.notify_all();
+        wake_all(*s);
     }
 }
 }
@@ -111,13 +125,21 @@ bool GuestCriticalSections::PendingEnter::wait(std::stop_token stop) {
     std::stop_callback callback(stop, [shared = shared_] {
         std::lock_guard lock(shared->mutex);
         shared->stopping = true;
-        shared->changed.notify_all();
+        wake_all(*shared);
     });
-    std::unique_lock lock(shared_->mutex);
-    shared_->changed.wait(lock, [&] { return shared_->stopping || stop.stop_requested() || waiter_->selected; });
+    // The owner usually leaves within microseconds: watch for the handoff
+    // before sleeping (lock_spin.h). The decision below is made under the
+    // mutex either way.
+    spin_until([&] {
+        return waiter_->ready.load(std::memory_order_acquire) || shared_->stopping.load(std::memory_order_acquire) ||
+               stop.stop_requested();
+    });
+    std::unique_lock lock(shared_->mutex, std::defer_lock);
+    lock_spinning(lock);
+    waiter_->wake.wait(lock, [&] { return shared_->stopping || stop.stop_requested() || waiter_->selected; });
     if (shared_->stopping || stop.stop_requested()) {
         shared_->stopping = true;
-        shared_->changed.notify_all();
+        wake_all(*shared_);
         return false;
     }
     return !waiter_->completed;
@@ -145,7 +167,7 @@ uint32_t GuestCriticalSections::initialize_and_spin_count(uint32_t address, uint
 
 std::unique_ptr<GuestCriticalSections::PendingEnter> GuestCriticalSections::enter(uint32_t address,
                                                                                    uint32_t thread) {
-    std::lock_guard lock(shared_->mutex);
+    SpinningLock lock(shared_->mutex);
     running(*shared_, address); preflight(*shared_, address, thread);
     const auto active = shared_->active.insert(address); // allocation before guest effects
     try {
@@ -163,7 +185,7 @@ std::unique_ptr<GuestCriticalSections::PendingEnter> GuestCriticalSections::ente
             return {};
         }
         if (v.lock == 0x7fffffffu) bad(address, "waiter count overflow");
-        auto waiter = std::make_shared<Waiter>(Waiter{address, thread});
+        auto waiter = std::make_shared<Waiter>(address, thread);
         // Allocate the public token before guest effects, but bind it only after
         // admission succeeds so rollback destruction cannot re-enter this mutex.
         auto result = std::unique_ptr<PendingEnter>(new PendingEnter({}, {}));
@@ -188,7 +210,7 @@ std::unique_ptr<GuestCriticalSections::PendingEnter> GuestCriticalSections::ente
 
 void GuestCriticalSections::complete(PendingEnter& pending) {
     const uint32_t address = pending.waiter_ ? pending.waiter_->address : 0;
-    std::lock_guard lock(shared_->mutex);
+    SpinningLock lock(shared_->mutex);
     running(*shared_, address);
     if (pending.shared_.get() != shared_.get() || !pending.waiter_) bad(address, "foreign pending token");
     auto& waiter = *pending.waiter_;
@@ -207,7 +229,7 @@ void GuestCriticalSections::complete(PendingEnter& pending) {
 }
 
 void GuestCriticalSections::leave(uint32_t address, uint32_t thread) {
-    std::lock_guard lock(shared_->mutex);
+    SpinningLock lock(shared_->mutex);
     running(*shared_, address); preflight(*shared_, address, thread);
     State v = checked(*shared_, address);
     if (v.owner != thread || !v.recursion) bad(address, "current thread does not own critical section");
@@ -223,7 +245,8 @@ void GuestCriticalSections::leave(uint32_t address, uint32_t thread) {
     if (q && !q->empty()) {
         if (q->front()->selected) bad(address, "waiter already selected");
         q->front()->selected = true;
-        shared_->changed.notify_all();
+        q->front()->ready.store(true, std::memory_order_release);
+        q->front()->wake.notify_one();
     } else {
         shared_->active.erase(address);
     }
