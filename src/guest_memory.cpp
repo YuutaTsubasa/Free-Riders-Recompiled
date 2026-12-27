@@ -938,7 +938,7 @@ private:
 };
 }
 
-uint32_t GuestMemory::load_reserved_word(uint64_t address) {
+uint32_t GuestMemory::load_reserved_word(uint64_t address, GuestReservation& reservation) {
     if (address % 4)
         throw RuntimeStop("memory-alignment", address, "reserved word load requires four-byte alignment");
     // Writable ordinary memory only: never sample a computed provider, and allow
@@ -948,17 +948,16 @@ uint32_t GuestMemory::load_reserved_word(uint64_t address) {
         throw RuntimeStop("memory-cache", address, "reserved word load does not support write-combined memory");
     StripeLock lock(address);
     const auto value = load<uint32_t>(address);
-    guest_thread_state.reservation = {reservation_owner_, address, value, lock.version(), 4};
+    reservation = {reservation_owner_, address, value, lock.version(), 4};
     return value;
 }
 
-bool GuestMemory::store_conditional_word(uint64_t address, uint32_t value) {
+bool GuestMemory::store_conditional_word(uint64_t address, uint32_t value, GuestReservation& reservation) {
     if (address % 4)
         throw RuntimeStop("memory-alignment", address, "conditional word store requires four-byte alignment");
     check_store_access(address, 4);
     if (intersects_write_combined(address, 4))
         throw RuntimeStop("memory-cache", address, "conditional word store does not support write-combined memory");
-    auto& reservation = guest_thread_state.reservation;
     if (reservation.owner != reservation_owner_) return false;
     if (address != reservation.address)
         throw RuntimeStop("reservation-address", address, "conditional store differs from reserved word address");
@@ -980,7 +979,7 @@ bool GuestMemory::store_conditional_word(uint64_t address, uint32_t value) {
     return true;
 }
 
-uint64_t GuestMemory::load_reserved_doubleword(uint64_t address) {
+uint64_t GuestMemory::load_reserved_doubleword(uint64_t address, GuestReservation& reservation) {
     if (address % 8)
         throw RuntimeStop("memory-alignment", address,
                           "reserved doubleword load requires eight-byte alignment");
@@ -990,11 +989,11 @@ uint64_t GuestMemory::load_reserved_doubleword(uint64_t address) {
                           "reserved doubleword load does not support write-combined memory");
     StripeLock lock(address);
     const auto value = load<uint64_t>(address);
-    guest_thread_state.reservation = {reservation_owner_, address, value, lock.version(), 8};
+    reservation = {reservation_owner_, address, value, lock.version(), 8};
     return value;
 }
 
-bool GuestMemory::store_conditional_doubleword(uint64_t address, uint64_t value) {
+bool GuestMemory::store_conditional_doubleword(uint64_t address, uint64_t value, GuestReservation& reservation) {
     if (address % 8)
         throw RuntimeStop("memory-alignment", address,
                           "conditional doubleword store requires eight-byte alignment");
@@ -1002,7 +1001,6 @@ bool GuestMemory::store_conditional_doubleword(uint64_t address, uint64_t value)
     if (intersects_write_combined(address, 8))
         throw RuntimeStop("memory-cache", address,
                           "conditional doubleword store does not support write-combined memory");
-    auto& reservation = guest_thread_state.reservation;
     if (reservation.owner != reservation_owner_) return false;
     if (address != reservation.address)
         throw RuntimeStop("reservation-address", address,
