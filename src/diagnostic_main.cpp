@@ -1112,6 +1112,38 @@ static void check_reservation_context(const PPCContext& ctx) {
         throw RuntimeStop("thread-context", ctx.r13.u32, "guest context does not match the executing native thread");
     verified = {active_memory, current_pcr, current_thread, current_id, 0};
 }
+// check_reservation_context for the reserved accesses themselves, with what it
+// keeps in the state the context holds (GuestThreadState::reservation_*)
+// instead of in thread_locals: on Android each thread_local is a call to the
+// linker's TLS resolver, and a race worker's lock-free job queue (82750B30,
+// 82750C40) paid it several times for every lwarx/ldarx and stwcx./stdcx.:
+// 8-10% of a worker's time on an AYN Thor (Issue #515). The same checks, as
+// often: in full at a context's first reserved access, then every 4096th; in
+// between, that the context is still the one checked, on the thread that
+// checked it, with the same memory and processor block. The permit and the
+// thread's records it compares are set once when a guest thread starts its
+// context and cleared when it ends, where the cache is cleared too.
+static uint64_t host_thread_identity() noexcept;
+static GuestThreadState& reservation_state(PPCContext& ctx) {
+    GuestThreadState& state = entry_thread_state(ctx);
+    if (state.reservation_context == &ctx && state.reservation_memory == active_memory &&
+        state.reservation_pcr == ctx.r13.u32 && state.host_thread == host_thread_identity() &&
+        ++state.reservation_uses % 4096 != 0) [[likely]]
+        return state;
+    state.reservation_context = nullptr;
+    if (!execution_permit || current_context != &ctx || !active_memory || ctx.r13.u32 != current_pcr)
+        throw RuntimeStop("thread-context", ctx.r13.u32, "guest context does not match the executing native thread");
+    if (&state != &guest_thread_state)
+        throw RuntimeStop("thread-state", ctx.r13.u32, "a guest context was bound on another host thread");
+    if (active_memory->load<uint32_t>(uint64_t(current_pcr) + 0x100) != current_thread ||
+        active_memory->load<uint32_t>(uint64_t(current_thread) + 0x14c) != current_id)
+        throw RuntimeStop("thread-context", ctx.r13.u32, "guest context does not match the executing native thread");
+    state.reservation_context = &ctx;
+    state.reservation_memory = active_memory;
+    state.reservation_pcr = current_pcr;
+    state.reservation_uses = 0;
+    return state;
+}
 // Host-driven system threads (argument selects the loop in the thread entry).
 constexpr uint32_t system_thread_audio = 0;
 // SFR_AUDIO_PARALLEL=N (1-5; 0 off): the audio pump gets console processor N
@@ -1243,12 +1275,11 @@ void stop_nui_skeleton_events() {
 }
 
 uint32_t load_reserved_word(PPCContext& ctx, uint64_t address) {
-    check_reservation_context(ctx);
-    return active_memory->load_reserved_word(address);
+    return active_memory->load_reserved_word(address, reservation_state(ctx).reservation);
 }
 void store_conditional_word(PPCContext& ctx, uint64_t address, uint32_t value) {
-    check_reservation_context(ctx);
-    const bool success = active_memory->store_conditional_word(address, value);
+    GuestReservation& reservation = reservation_state(ctx).reservation;
+    const bool success = active_memory->store_conditional_word(address, value, reservation);
     ctx.cr0.lt = 0;
     ctx.cr0.gt = 0;
     ctx.cr0.eq = success;
@@ -1290,12 +1321,11 @@ void synchronize_resource_memory(PPCContext& ctx) {
               << " ownership=cpu-only queue_completed=1\n";
 }
 uint64_t load_reserved_doubleword(PPCContext& ctx, uint64_t address) {
-    check_reservation_context(ctx);
-    return active_memory->load_reserved_doubleword(address);
+    return active_memory->load_reserved_doubleword(address, reservation_state(ctx).reservation);
 }
 void store_conditional_doubleword(PPCContext& ctx, uint64_t address, uint64_t value) {
-    check_reservation_context(ctx);
-    const bool success = active_memory->store_conditional_doubleword(address, value);
+    GuestReservation& reservation = reservation_state(ctx).reservation;
+    const bool success = active_memory->store_conditional_doubleword(address, value, reservation);
     ctx.cr0.lt = 0;
     ctx.cr0.gt = 0;
     ctx.cr0.eq = success;
@@ -5323,6 +5353,7 @@ int main(int argc, char** argv) {
                         sfr::execution_permit = nullptr;
                         sfr::core_permit.reset();
                         sfr::current_context = nullptr;
+                        sfr::guest_thread_state.reservation_context = nullptr;
                         return exit.code;
                     } catch (const sfr::GuestExecutionCancelled&) {
                         // Another thread or shutdown already owns the first failure.
@@ -5344,6 +5375,7 @@ int main(int argc, char** argv) {
                     sfr::execution_permit = nullptr;
                     sfr::core_permit.reset();
                     sfr::current_context = nullptr;
+                    sfr::guest_thread_state.reservation_context = nullptr;
                     return 0;
                 };
             });
@@ -5642,6 +5674,7 @@ int main(int argc, char** argv) {
                       << " memory=" << sfr::parallel_attaches[2] << std::endl;
             sfr::execution_permit = nullptr;
             sfr::current_context = nullptr;
+            sfr::guest_thread_state.reservation_context = nullptr;
         } // Permit released, then workers stopped/joined before their dependencies.
         execution.rethrow_failure();
         std::cerr << "STOP entry returned; no gameplay success is implied\n";

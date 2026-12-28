@@ -76,6 +76,15 @@ struct GuestThreadState {
     // identity), so a context used on another thread is caught without
     // asking TLS (diagnostic_main.cpp's enter_function_observed).
     uint64_t host_thread = 0;
+    // The last full check that a lwarx/ldarx/stwcx./stdcx. runs on its own
+    // guest thread (diagnostic_main.cpp's reservation_state): the context,
+    // memory and processor block it found, and the uses since. Here rather
+    // than in thread_locals, which on Android are calls to the linker's TLS
+    // resolver: a race worker paid it several times for each reserved access
+    // (Issue #515).
+    const void* reservation_context = nullptr;
+    const void* reservation_memory = nullptr;
+    uint32_t reservation_pcr = 0, reservation_uses = 0;
 };
 inline thread_local GuestThreadState guest_thread_state;
 }

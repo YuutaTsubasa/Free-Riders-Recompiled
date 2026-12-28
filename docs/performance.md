@@ -3360,3 +3360,69 @@ for that scan and for the race HUD's and menu backdrop's bounds:
 | --- | --- | --- |
 | Vulkan 1680x720 | 1.14 | 6 / 1701 |
 | D3D12 1680x720 | 1.01 | 5 / 1701 |
+
+## 2026-12-28: lock waits and reserved accesses on phones (Issue #515)
+
+An Oppo A6 5G (two A76 at 2.4 GHz, six A55, Mali-G57 MC2) raced at about
+0.80 of real time with drawn frames of 24-32 ms on 0.10.84. Its log showed
+the main thread blocked about 5 ms a frame (1.7 of it waiting for the GPU)
+and its big cores often clocked down to 1.4-2.4 GHz.
+
+simpleperf on an AYN Thor, Dolphin Resort race, case c (the job workers and
+the render thread held to the little cores, `SFR_TEST_WORKER_CPUS=7
+SFR_TEST_RENDER_CPUS=7`, audio on), 40 s:
+
+- the race job worker spent 9.8% of its time in the dynamic linker's TLS
+  resolver, almost all of it from the lwarx/stwcx. wrappers its lock-free
+  job queue (8274FD30, 82750xxx) runs: `check_reservation_context` read five
+  `thread_local`s and the reservation a sixth, and in Android's dlopened
+  libmain each is a resolver call;
+- off the CPU (the phone proxy `SFR_CORE_PLAN=0 SFR_TEST_CPUS=1f`, 30 s,
+  ~1,800 frames), the main thread was switched out 5,779 times in a
+  critical section's wait, 2,285 on the pool allocator's lock and 2,349 on the
+  critical sections' own mutex, besides the frame cap and the job waits. Every
+  leave woke every thread waiting on any critical section (one condition
+  variable, `notify_all`).
+
+Changes:
+
+- `reservation_state` (diagnostic_main.cpp) keeps the last full check in the
+  `GuestThreadState` the context already points to and hands its reservation
+  to new `GuestMemory` overloads. The checks are the same: in full at a
+  context's first reserved access and every 4096th; in between, that the
+  context, host thread, memory and processor block are the ones checked. The
+  cache is cleared where a guest thread's permit is.
+- `lock_spin.h`: before a critical-section waiter, the critical sections'
+  mutex or the pool lock puts a thread to sleep, it watches for up to
+  `SFR_LOCK_SPIN_US` (default 20 µs; 0 = sleep at once, as before). Each
+  critical-section waiter has its own condition variable, and a leave wakes
+  only the waiter it hands the section to. Who gets a section, and in what
+  order, is unchanged.
+
+Thor, interleaved, worktree build without and with the changes (same
+profileable packaging), frames 13,000-20,000:
+
+| run | build | drawn_ms | speed | main blocked ms/frame |
+| --- | --- | --- | --- | --- |
+| case c 1 | before | 18.91 | 0.972 | 5.77 |
+| case c 2 | after | 17.36 | 0.974 | 4.97 |
+| case c 3 | after, `SFR_LOCK_SPIN_US=0` | 18.74 | 0.988 | 5.07 |
+| case c 4 | before | 16.76 | 0.985 | 5.45 |
+| case c 5 | after | 15.37 | 0.997 | 5.28 |
+| proxy 1 | before | 11.08 | 0.999 | 6.63 |
+| proxy 2 | after | 10.28 | 0.999 | 6.77 |
+
+Each run after the change drew faster than the run before it without (1.4 to
+1.6 ms in case c, 0.8 in the proxy), but two runs of one build differ by as
+much (18.91 and 16.76): the change is small against the Thor's run-to-run
+spread. In profiles of case c the job worker's time in the TLS resolver went
+from 9.8% to 1.6% (its samples from 10,896 to 9,826) and the whole process's
+from 4.5% to 3.2%; the spin's clock reads added 0.7%. The thread that remains
+in the resolver (8.9%, 8222E008, mostly in `store_float_single_update` and
+`load_single_update`) goes through the checked update-form helpers, which
+this does not change.
+
+Windows (Vulkan, 1280x720, capped at 60): no change (HOST_THREADS drawn 3.61
+against 3.60/3.62 ms, cpu 4.39 against 4.39/4.30 ms). Race digests (three
+runs of 0.10.84 against three with the change, `SFR_PARALLEL_WORKER=0`) agree
+as far as the baseline runs agree among themselves (step 990).

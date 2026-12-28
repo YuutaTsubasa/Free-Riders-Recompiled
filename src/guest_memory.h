@@ -122,10 +122,22 @@ public:
     void write_bytes(uint64_t address, std::span<const uint8_t> bytes);
     void zero_cache_block(uint32_t effective_address);
     void zero_cache_line(uint32_t effective_address);
-    uint32_t load_reserved_word(uint64_t address);
-    bool store_conditional_word(uint64_t address, uint32_t value);
-    uint64_t load_reserved_doubleword(uint64_t address);
-    bool store_conditional_doubleword(uint64_t address, uint64_t value);
+    // The calling thread's reservation is guest_thread_state.reservation; the
+    // overloads take it from a caller that already holds it (Issue #515).
+    uint32_t load_reserved_word(uint64_t address) { return load_reserved_word(address, guest_thread_state.reservation); }
+    bool store_conditional_word(uint64_t address, uint32_t value) {
+        return store_conditional_word(address, value, guest_thread_state.reservation);
+    }
+    uint64_t load_reserved_doubleword(uint64_t address) {
+        return load_reserved_doubleword(address, guest_thread_state.reservation);
+    }
+    bool store_conditional_doubleword(uint64_t address, uint64_t value) {
+        return store_conditional_doubleword(address, value, guest_thread_state.reservation);
+    }
+    uint32_t load_reserved_word(uint64_t address, GuestReservation& reservation);
+    bool store_conditional_word(uint64_t address, uint32_t value, GuestReservation& reservation);
+    uint64_t load_reserved_doubleword(uint64_t address, GuestReservation& reservation);
+    bool store_conditional_doubleword(uint64_t address, uint64_t value, GuestReservation& reservation);
     bool has_reservation() const { return guest_thread_state.reservation.owner == reservation_owner_; }
     // The layout (regions, import variables, computed words, pending I/O)
     // changes only under exclusive guest execution. A thread that runs guest

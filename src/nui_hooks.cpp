@@ -27,6 +27,7 @@
 #include "title_stats.h"
 #include "motion_trace.h"
 #include "menu_cursor.h"
+#include "lock_spin.h"
 #include <bit>
 #include <algorithm>
 #include <array>
@@ -2333,7 +2334,12 @@ struct PoolLock {
     // Taken before the lock: its holder keeps the permit until it lets go.
     sfr::NoHandoff keep_permit;
     PoolLock() {
-        if(pool_lock.try_lock()) { pool_holder.store(sfr::current_guest_thread_id(),std::memory_order_relaxed); return; }
+        // Its holders keep it for microseconds; a sleep here cost the main
+        // thread a context switch a few times a frame (Issue #515).
+        if(sfr::spin_until([]{ return pool_lock.try_lock(); })) {
+            pool_holder.store(sfr::current_guest_thread_id(),std::memory_order_relaxed);
+            return;
+        }
         const auto started=std::chrono::steady_clock::now();
         const uint32_t was=pool_holder.load(std::memory_order_relaxed);
         pool_lock.lock();
