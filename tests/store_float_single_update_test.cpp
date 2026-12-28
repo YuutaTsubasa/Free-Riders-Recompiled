@@ -130,11 +130,37 @@ void write_combined_store() {
 }
 #endif
 
+#if SFR_DIRECT_MEMORY
+// Where the generated code stores to base + address itself (Issue #515), so
+// does stfsu: the same bits, and, as the generated stfs beside it, no stop for
+// the thread's own live reservation. An undefined source still stops first.
+void direct_store() {
+    sfr::GuestMemory memory;
+    memory.map(0x15000000,0x1000);
+    sfr::GuestMemory::direct_guest_access=true;
+    store_at(memory,0x3FF0000000000000ull,0x3F800000u,0x15000020);
+    store_at(memory,0x36A0000000000000ull,0x00000001u,0x15000024);
+    memory.load_reserved_word(0x15000080);
+    uint64_t base=0x1500008C;
+    sfr::store_float_single_update(memory,base,0xBFF0000000000000ull,4);
+    require(base==0x15000090 && memory.has_reservation(),"direct stfsu beside a reservation keeps it");
+    memory.store_conditional_word(0x15000080,0);
+    require(memory.load<uint32_t>(0x15000090)==0xBF800000u,"direct stfsu stores the single");
+    base=0x150000FC;
+    rejects([&]{sfr::store_float_single_update(memory,base,0x0000000000000001ull,4);});
+    require(base==0x150000FC && memory.load<uint32_t>(0x15000100)==0,"direct stfsu still stops an undefined source");
+    sfr::GuestMemory::direct_guest_access=false;
+}
+#endif
+
 void run() {
     conversion_vectors();
     rounding_mode_does_not_change_bits();
     effective_address_and_guards();
     undefined_inputs_have_no_effect();
+#if SFR_DIRECT_MEMORY
+    direct_store();
+#endif
 #ifdef _WIN32
     write_combined_store();
 #endif

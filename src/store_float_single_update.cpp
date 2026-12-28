@@ -18,7 +18,7 @@ void store_float_single_update(GuestMemory& memory, uint64_t& base,
         single_bits=static_cast<uint32_t>((source_bits>>32)&0x80000000ull) |
                     static_cast<uint32_t>(significand>>(926-exponent));
     }
-    memory.store<uint32_t>(static_cast<uint32_t>(effective),single_bits);
+    memory.store_like_generated<uint32_t>(static_cast<uint32_t>(effective),single_bits);
     base=effective;
 }
 }

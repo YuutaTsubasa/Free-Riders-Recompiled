@@ -23,14 +23,14 @@ uint64_t single_to_double_bits(uint32_t single) {
 
 void load_single_update(GuestMemory& memory, uint64_t& destination_bits, uint64_t& base, uint64_t offset) {
     const uint64_t effective = base + offset;
-    const uint32_t single = memory.load<uint32_t>(static_cast<uint32_t>(effective));
+    const uint32_t single = memory.load_like_generated<uint32_t>(static_cast<uint32_t>(effective));
     destination_bits = single_to_double_bits(single);
     base = effective;
 }
 
 void load_double_update(GuestMemory& memory, uint64_t& destination_bits, uint64_t& base, uint64_t offset) {
     const uint64_t effective = base + offset;
-    destination_bits = memory.load<uint64_t>(static_cast<uint32_t>(effective));
+    destination_bits = memory.load_like_generated<uint64_t>(static_cast<uint32_t>(effective));
     base = effective;
 }
 }

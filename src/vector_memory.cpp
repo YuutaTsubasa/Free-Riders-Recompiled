@@ -133,7 +133,7 @@ void store_vector_word(GuestMemory& memory, uint32_t effective_address, const Ve
     uint32_t word = 0;
     for (uint32_t i = 0; i < 4; ++i)
         word |= uint32_t(value[index + i]) << (i * 8);
-    memory.store<uint32_t>(address, word);
+    memory.store_like_generated<uint32_t>(address, word);
 }
 
 }

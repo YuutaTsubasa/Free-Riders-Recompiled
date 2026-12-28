@@ -1227,6 +1227,21 @@ void GuestMemory::arm_watch(uint64_t first_page, uint64_t last_page) {
     }
 }
 
+void GuestMemory::note_watch_change(uint64_t page) const noexcept {
+    const uint64_t change = watch_changes_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto& group = watch_group_changes_[page * fast_page_size / watch_group_bytes];
+    uint64_t marked = group.load(std::memory_order_relaxed);
+    while (marked < change &&
+           !group.compare_exchange_weak(marked, change, std::memory_order_release, std::memory_order_relaxed)) {}
+}
+
+void GuestMemory::note_page_epoch(uint64_t page) const noexcept {
+    const uint32_t epoch = write_epoch_.load(std::memory_order_relaxed);
+    if (page_epochs_[page].load(std::memory_order_relaxed) == epoch) return;
+    page_epochs_[page].store(epoch, std::memory_order_relaxed);
+    note_watch_change(page);
+}
+
 void GuestMemory::disarm_watch(uint64_t address, uint64_t size) const {
     if (!direct_guest_access || !size) return;
     const uint64_t per_host = page_size_ / fast_page_size;
@@ -1243,7 +1258,9 @@ void GuestMemory::disarm_watch(uint64_t address, uint64_t size) const {
     WatchLock lock;
     for (uint64_t page = address / fast_page_size / per_host * per_host;
          page <= (address + size - 1) / fast_page_size && page < address_space_size / fast_page_size; ++page)
-        std::atomic_ref<uint8_t>(watched_pages_[page]).fetch_and(uint8_t(~watch_armed), std::memory_order_relaxed);
+        if (std::atomic_ref<uint8_t>(watched_pages_[page]).fetch_and(uint8_t(~watch_armed), std::memory_order_relaxed) &
+            watch_armed)
+            note_watch_change(page);  // now open, which written_since counts as written
 }
 
 bool GuestMemory::handle_watch_fault(uintptr_t host_address) noexcept {
@@ -1259,7 +1276,7 @@ bool GuestMemory::handle_watch_fault(uintptr_t host_address) noexcept {
     if (!protect_pages(base_ + first * fast_page_size, page_size_, false)) return false;
     for (uint64_t page = first; page < first + per_host; ++page) {
         std::atomic_ref<uint8_t>(watched_pages_[page]).fetch_and(uint8_t(~watch_armed), std::memory_order_relaxed);
-        if (watched_pages_[page] & 1) note_watched_write(page);
+        if (watched_pages_[page] & 1) note_watched_write(page);  // also counts the change (watch_changes)
     }
     if (fault_epochs_) {
         const uint32_t epoch = write_epoch_.load(std::memory_order_relaxed);

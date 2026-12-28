@@ -481,7 +481,11 @@ struct NativeRenderer::Impl {
                           // Which of the three views of the base and of the
                           // mips are readable (bits 0-2, 4-6), as of
                           // GuestMemory::layout_version views_version.
-                          uint64_t views_version = 0; uint8_t view_mask = 0; };
+                          uint64_t views_version = 0; uint8_t view_mask = 0;
+                          // The memory's watch_changes() before the walk that
+                          // last found those views unwritten since epoch, and
+                          // the views it walked (none: ~0). Issue #515.
+                          uint64_t unwritten_changes = ~0ull, unwritten_version = 0; };
     uint64_t texture_bytes = 0;  // native bytes of the textures in texture_ranges
     uint64_t frame = 1;  // counts flushes
     // Opt-in probe only: compare CPU bytes, never read write-combined uploads.
@@ -750,6 +754,10 @@ struct NativeRenderer::Impl {
         uint64_t dynamic_until = 0;
         // Where it was looked up from, to forget that key with the entry.
         uint32_t physical = 0;
+        // The memory's watch_changes() before the last look that found the
+        // views unwritten since epoch (none: ~0): while nothing in their
+        // groups has changed since, they still are (Issue #515).
+        uint64_t unwritten_changes = ~0ull;
     };
     std::unordered_map<VertexKey, VertexEntry, VertexKeyHash> vertex_entries;
     // The entry's key by physical address, so a lookup finds a known buffer
@@ -1731,9 +1739,20 @@ NativeRenderer::CachedVertices NativeRenderer::vertex_cache(GuestMemory& memory,
     memo = {physical_key, &entry, impl_->vertex_generation};
     const uint32_t now = memory.write_epoch();
     entry.last_frame = impl_->frame;
+    // A race frame looks up some seventy megabytes of kept vertices this way;
+    // walking each one's pages every draw was 2-3% of an AYN Thor's main
+    // thread, though only a dozen pages a frame are written (Issue #515).
     const auto written = [&] {
+        if (entry.unwritten_changes != ~0ull) {
+            bool changed = false;
+            for (uint32_t i = 0; i < entry.view_count && !changed; ++i)
+                changed = memory.watch_changed_since(entry.views[i], bytes, entry.unwritten_changes);
+            if (!changed) return false;
+        }
+        const uint64_t changes = memory.watch_changes();
         for (uint32_t i = 0; i < entry.view_count; ++i)
             if (memory.written_since(entry.views[i], bytes, entry.epoch)) return true;
+        entry.unwritten_changes = changes;
         return false;
     };
     if (!entry.view_count) {
@@ -1750,6 +1769,7 @@ NativeRenderer::CachedVertices NativeRenderer::vertex_cache(GuestMemory& memory,
     if (written()) {
         impl_->retire_vertices(entry);
         entry.epoch = now;
+        entry.unwritten_changes = ~0ull;
         if (GuestMemory::direct_guest_access && ++entry.rewrites >= 3) {
             entry.rewrites = 0;
             entry.dynamic_until = impl_->frame + 300;
@@ -2292,13 +2312,31 @@ uint32_t NativeRenderer::texture(GuestMemory& memory, const FetchWords& words) {
             for (unsigned i = 0; i < 3; ++i)
                 if (range.view_mask & (1u << ((mip_views ? 4 : 0) + i))) visit(candidates[i]);
         };
-        range_views(false, [&](uint64_t view) {
-            written |= memory.written_since(view, range.end - range.begin, range.epoch);
-        });
-        if (range.mip_end > range.mip_begin)
-            range_views(true, [&](uint64_t view) {
-                written |= memory.written_since(view, range.mip_end - range.mip_begin, range.epoch);
+        // Walked only where something in the views' groups changed since the
+        // walk last found them unwritten (GuestMemory::watch_changed_since).
+        bool changed = range.unwritten_changes == ~0ull || range.unwritten_version != range.views_version;
+        if (!changed) {
+            range_views(false, [&](uint64_t view) {
+                changed = changed || memory.watch_changed_since(view, range.end - range.begin, range.unwritten_changes);
             });
+            if (range.mip_end > range.mip_begin)
+                range_views(true, [&](uint64_t view) {
+                    changed = changed || memory.watch_changed_since(view, range.mip_end - range.mip_begin,
+                                                                    range.unwritten_changes);
+                });
+        }
+        if (changed) {
+            const uint64_t changes = memory.watch_changes();
+            range_views(false, [&](uint64_t view) {
+                written |= memory.written_since(view, range.end - range.begin, range.epoch);
+            });
+            if (range.mip_end > range.mip_begin)
+                range_views(true, [&](uint64_t view) {
+                    written |= memory.written_since(view, range.mip_end - range.mip_begin, range.epoch);
+                });
+            range.unwritten_changes = written ? ~0ull : changes;
+            range.unwritten_version = range.views_version;
+        }
         if (written) {
             range.epoch = now;
             // Protected again where page protection records the writes.

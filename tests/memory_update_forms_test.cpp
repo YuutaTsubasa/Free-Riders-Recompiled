@@ -83,6 +83,23 @@ void run() {
     require(base == 0x20000000, "failed store leaves base");
     stops([&] { sfr::load_single_update(memory, fpr, base, 0); }, "unmapped lfsu must stop");
     require(base == 0x20000000 && fpr == 0x400921FB54442D18, "failed lfsu leaves registers");
+
+#if SFR_DIRECT_MEMORY
+    // Where the generated code reads base + address itself, the out-of-line
+    // forms do too: the same values, without the checked path (Issue #515).
+    sfr::GuestMemory::direct_guest_access = true;
+    base = 0x10000000;
+    sfr::load_single_update(memory, fpr, base, 0x20);
+    require(fpr == 0x3FF0000000000000 && base == 0x10000020, "direct lfsu");
+    sfr::load_double_update(memory, fpr, base, 0x10);
+    require(fpr == 0x400921FB54442D18 && base == 0x10000030, "direct lfdu");
+    // A load during the thread's own live reservation, as before.
+    (void)memory.load_reserved_word(0x10000010);
+    sfr::load_single_update(memory, fpr, base, static_cast<uint64_t>(-0x10));
+    require(fpr == 0x3FF0000000000000 && base == 0x10000020, "direct lfsu beside a reservation");
+    (void)memory.store_conditional_word(0x10000010, 0x8081FEFF);
+    sfr::GuestMemory::direct_guest_access = false;
+#endif
 }
 }
 

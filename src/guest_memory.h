@@ -191,6 +191,22 @@ public:
     void advance_write_epoch() noexcept { write_epoch_.fetch_add(1, std::memory_order_relaxed); }
     uint32_t write_epoch() const noexcept { return write_epoch_.load(std::memory_order_relaxed); }
     bool written_since(uint64_t address, uint64_t size, uint32_t epoch) const;
+    // Whether what written_since reads for a range may have changed: every
+    // change that can turn its answer to written (a watched page's write
+    // epoch, a page losing its protection) takes the next count of
+    // watch_changes() and marks it on the range's 256 KiB group. A caller
+    // that read watch_changes() before a written_since that answered no gets
+    // the same answer while watch_changed_since(range, that count) is false,
+    // for a dozen loads instead of a walk over every page of the range. A race
+    // frame asks about seventy megabytes of kept vertices this way, in a few
+    // hundred draws, while only a dozen pages are written (Issue #515).
+    uint64_t watch_changes() const noexcept { return watch_changes_.load(std::memory_order_acquire); }
+    bool watch_changed_since(uint64_t address, uint64_t size, uint64_t changes) const noexcept {
+        if (!size || address >= address_space_size || size > address_space_size - address) return true;
+        for (uint64_t group = address / watch_group_bytes; group <= (address + size - 1) / watch_group_bytes; ++group)
+            if (watch_group_changes_[group].load(std::memory_order_acquire) > changes) return true;
+        return false;
+    }
     // The fast paths of load and store for a caller that handles byte order
     // itself: a pointer to the range when it lies in one fast page (and, for
     // a write, no reservation is live and no pending I/O pins it), else null
@@ -235,6 +251,40 @@ public:
             return;
         }
         store_checked(address, uint64_t(value), sizeof(T));
+    }
+    // A load or store made as the generated code makes its own: in a build
+    // whose generated code reads and writes base + address (SFR_DIRECT_MEMORY,
+    // direct_guest_access), straight there, unchecked, with any watched page
+    // recorded by its protection; otherwise load and store above. For the
+    // helpers the generated code calls for the few forms it does not write out
+    // itself (the update forms, stvewx), which are otherwise the same accesses
+    // as its own. store asks TLS for the thread's reservation, and on Android
+    // that is a call to the linker's resolver at every one of these: a race
+    // worker spent a tenth of its time there (Issue #515). As in
+    // guest_registers.h, Windows' write-combined pages (SFR_WRITE_COMBINED=1)
+    // keep the checked path's fences.
+    static bool accessed_like_generated() noexcept {
+#if defined(_WIN32)
+        return direct_guest_access && !host_write_combining();
+#else
+        return direct_guest_access;
+#endif
+    }
+    template<typename T> T load_like_generated(uint32_t address) const {
+#if SFR_DIRECT_MEMORY
+        if (accessed_like_generated()) [[likely]]
+            return byte_swap(T(*reinterpret_cast<const volatile T*>(base_ + address)));
+#endif
+        return load<T>(address);
+    }
+    template<typename T> void store_like_generated(uint32_t address, T value) {
+#if SFR_DIRECT_MEMORY
+        if (accessed_like_generated()) [[likely]] {
+            *reinterpret_cast<volatile T*>(base_ + address) = byte_swap(value);
+            return;
+        }
+#endif
+        store<T>(address, value);
     }
     // What load and store read from the object at every access, taken once.
     // The build has no strict aliasing, so after any guest store the compiler
@@ -312,8 +362,22 @@ private:
     std::atomic<uint32_t> write_epoch_{1};
     void note_watched_write(uint64_t page) const {
         std::atomic_ref<uint8_t>(watched_pages_[page]).fetch_or(2, std::memory_order_relaxed);
-        if (page_epochs_) page_epochs_[page].store(write_epoch_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        if (page_epochs_) note_page_epoch(page);
     }
+    // The page's write epoch, and (watch_changes) the next count where the
+    // epoch moves: a page already marked in this epoch reads as written to
+    // every caller that could ask, so its further stores change no answer.
+    // A call, not inline: note_watched_write is inlined into the generated
+    // code's checked stores, whose shape the PGO profile records.
+    void note_page_epoch(uint64_t page) const noexcept;
+    // watch_changes and watch_changed_since: after the change itself, the next
+    // count, raised on the page's group (never lowered: two changes may mark
+    // it out of order). Safe in the fault handler (lock-free atomics).
+    static constexpr uint64_t watch_group_bytes = 256 * 1024;
+    mutable std::atomic<uint64_t> watch_changes_{0};
+    std::unique_ptr<std::atomic<uint64_t>[]> watch_group_changes_ =
+        std::make_unique<std::atomic<uint64_t>[]>(address_space_size / watch_group_bytes);
+    void note_watch_change(uint64_t page) const noexcept;
     // A wholly committed page that holds an import variable or computed word:
     // a load that touches neither reads it directly. The title reads words
     // beside the XEX's import variables millions of times a race.
