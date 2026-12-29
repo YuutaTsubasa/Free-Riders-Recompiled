@@ -1591,6 +1591,48 @@ static void release_invalidates_watched_contents() {
             "remap retains destruction epochs without adding a dirty event");
 }
 
+// watch_changed_since (Issue #515): a caller that read watch_changes() before
+// a written_since that answered no may skip the walk until a change lands in
+// the range's group: a store to a watched page, a decommit, a page opened.
+static void watch_changes_follow_written_since() {
+    constexpr uint32_t base = 0x300000, page = 0x1000, other = 0x400000;
+    sfr::GuestMemory memory;
+    memory.map(base, 4 * page);
+    memory.map(other, page);
+    memory.enable_write_epochs();
+    memory.watch_writes(base, 2 * page);
+    memory.watch_writes(other, page);
+    const auto epoch = memory.write_epoch();
+    const auto changes = memory.watch_changes();
+    require(!memory.written_since(base, 2 * page, epoch) && !memory.watch_changed_since(base, 2 * page, changes),
+            "an unwritten range reports no change");
+    memory.store<uint32_t>(base + 3 * page, 1);
+    require(!memory.watch_changed_since(base, 2 * page, changes), "a store to an unwatched page changes nothing");
+    memory.store<uint32_t>(other, 1);
+    require(!memory.watch_changed_since(base, 2 * page, changes) && memory.watch_changed_since(other, page, changes),
+            "a store in another group changes only that group");
+    memory.store<uint32_t>(base + page, 1);
+    require(memory.watch_changed_since(base, 2 * page, changes) && memory.written_since(base, 2 * page, epoch),
+            "a store to a watched page is a change, and written");
+    const auto after_store = memory.watch_changes();
+    memory.store<uint32_t>(base + page + 4, 2);
+    require(!memory.watch_changed_since(base, 2 * page, after_store) && memory.written_since(base, 2 * page, epoch),
+            "a second store in the same epoch changes no answer");
+    memory.advance_write_epoch();
+    const auto next_epoch = memory.write_epoch();
+    const auto next_changes = memory.watch_changes();
+    require(!memory.written_since(base, 2 * page, next_epoch), "a later epoch starts unwritten");
+    memory.store<uint32_t>(base + page + 8, 3);
+    require(memory.watch_changed_since(base, 2 * page, next_changes) && memory.written_since(base, 2 * page, next_epoch),
+            "a store in the next epoch is a change again");
+    const auto before_decommit = memory.watch_changes();
+    memory.advance_write_epoch();
+    memory.decommit(base, page);
+    require(memory.watch_changed_since(base, page, before_decommit), "a decommit is a change");
+    require(memory.watch_changed_since(0xFFFFF000u, 0x2000, ~0ull) && memory.watch_changed_since(base, 0, 0),
+            "an invalid range always reads as changed");
+}
+
 static void lifecycle_dirty_bits_without_epochs() {
     for (bool release : {false, true}) {
         sfr::GuestMemory memory;
@@ -1787,6 +1829,7 @@ int main() {
         unsigned failures = 0;
         for (auto test : {decommit_invalidates_watched_contents, release_invalidates_watched_contents,
                           lifecycle_dirty_bits_without_epochs, rejected_lifecycle_keeps_watches_clean,
+                          watch_changes_follow_written_since,
                           provider_execution_policy, computed_reads, computed_writes, provider_registration, provider_failures,
                           reservation_increment, reservation_detects_a_b_a, reservation_replacement, reservation_validation,
                           reservation_interference, reservation_changed_backing,
