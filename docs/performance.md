@@ -3426,3 +3426,93 @@ Windows (Vulkan, 1280x720, capped at 60): no change (HOST_THREADS drawn 3.61
 against 3.60/3.62 ms, cpu 4.39 against 4.39/4.30 ms). Race digests (three
 runs of 0.10.84 against three with the change, `SFR_PARALLEL_WORKER=0`) agree
 as far as the baseline runs agree among themselves (step 990).
+
+## 2026-12-29: watched-range walks and the update forms (Issue #515)
+
+A second look at the same race after the lock-wait changes. simpleperf on the
+AYN Thor, `SFR_FRAME_METRICS=0` (the harness turns frame metrics on, and
+their clock reads alone were some 6% of the main thread), 40 s each:
+
+- phone proxy (`SFR_CORE_PLAN=0 SFR_TEST_CPUS=1f`), main thread: native_draw
+  20% inclusive, `vertex_cache` 5.0% (of which the memo slot's and the entry's
+  cache misses 2.6%, the page-by-page `written_since` walk over the entry's
+  views about 1.2%), `set_texture` 2.9%, `NativeRenderer::texture` 1.6%,
+  `publish_slot` 1.4% (the render queue's store-load fence), the TLS resolver
+  1.4% (almost all from generated code), and 11% in the frame cap's yield
+  loop (the proxy runs at full speed, so the main thread has time to spare);
+- case c (`SFR_TEST_WORKER_CPUS=7 SFR_TEST_RENDER_CPUS=7`), the job worker
+  that runs the race's vector maths: `store_float_single_update` 14%, the TLS
+  resolver 9%, `load_single_update` 6% of its samples. Each checked update
+  form asks `has_reservation()`, a thread-local, and in Android's dlopened
+  libmain that is a resolver call.
+
+Changes:
+
+- In direct-memory builds (Android, Windows) the update-form helpers (lfsu,
+  lfdu, lhzu, sthu, stfsu) and `store_vector_word` read and write guest
+  memory the way the generated code's own loads and stores do
+  (`GuestMemory::load_like_generated`, `store_like_generated`): straight at
+  base + address, with page protection catching writes to watched pages. On
+  Windows with write-combined host memory they keep the checked path, as
+  `guest_registers.h` does. Only these out-of-line helpers change, so the
+  generated functions keep their PGO profiles.
+- `GuestMemory` counts every change that can turn `written_since` to
+  written (a watched page's write epoch moving to a new epoch, a protected
+  page opened) and stamps the count on the page's 256 KiB group. The vertex
+  cache and the once-a-frame texture check keep the count from their last
+  walk that found a range unwritten; while no group of the range has a later
+  stamp, the walk is skipped (`watch_changed_since`: a few loads instead of
+  one per page; a race frame looks up some seventy megabytes of kept
+  vertices, a dozen pages of which are written).
+
+Thor, interleaved, worktree build without (before) and with (after) the
+changes, same profileable packaging, frames 13,000-20,000 (HOST_THREADS) and
+30 s of `simpleperf stat --per-thread` from 245 s (main thread and that job
+worker):
+
+| run | build | main cpu_ms | drawn_ms | worker instructions | worker CPU s |
+| --- | --- | --- | --- | --- | --- |
+| proxy 1 | before | 10.61 | 10.81 | 25.0 G | 3.7 |
+| proxy 2 | after | 10.05 | 10.27 | 20.6 G | 3.2 |
+| proxy 3 | after | 10.23 | 10.36 | 21.1 G | 3.3 |
+| proxy 4 | before | 9.94 | 10.03 | 24.4 G | 3.6 |
+| proxy 5 | before | 10.02 | 10.15 | 25.7 G | 3.8 |
+| proxy 6 | after | 10.08 | 10.15 | 21.3 G | 3.3 |
+| proxy 7 | after | 10.22 | 10.46 | 20.6 G | 3.2 |
+| proxy 8 | before | 10.12 | 10.29 | 24.0 G | 3.6 |
+| case c 1 | after | 10.62 | 17.24 (95.8 of 120 drawn) | 21.6 G | 12.8 |
+| case c 2 | before | 10.43 | 16.99 (96.6) | 22.6 G | 13.6 |
+| case c 3 | before | 10.45 | 16.80 (99.3) | 22.4 G | 13.4 |
+| case c 4 | after | 10.79 | 16.64 (99.9) | 21.0 G | 12.5 |
+| case c 5 | after | 10.71 | 17.81 (88.7) | 21.6 G | 12.9 |
+| case c 6 | before | 10.43 | 16.70 (99.2) | 23.3 G | 14.0 |
+
+(In case c the job worker is the second busiest thread, behind the main
+thread; in the proxy the render thread comes between them.)
+
+The job worker does fewer instructions and spends less CPU time in every run
+after the change, outside the spread of either build: in the proxy 20.9
+against 24.8 G (-16%) and 3.25 against 3.68 s (-12%), in case c 21.4 against
+22.8 G (-6%) and 12.7 against 13.7 s (-7%). A profile of case c after the
+change (40 s, as before) has that worker's samples down from 17,794 to
+16,072, its TLS resolver from 1,561 to 207 samples and
+`store_float_single_update` from 2,446 to 1,449; what remains there is the
+call and the conversion.
+
+What the frame takes does not move. In the proxy the main thread's cpu_ms is
+10.17 ms before and 10.15 after on average, with runs of one build 0.7 ms
+apart. In case c it reads 10.43-10.45 before and 10.62-10.79 after, but the
+profile run after the change read 10.37 and the baseline profile 10.27, and
+the main thread's samples in the two profiles are the same (23,657 and
+23,520); drawn_ms and the frames drawn spread as widely within each build
+(88.7 to 99.9 of 120 drawn). The skipped walks (`written_since` 143 samples
+before, none after; `vertex_cache` 699 to 629) were about half a percent of
+the main thread, below what these runs can show. Case c's speed stays at
+0.990-0.995 either way.
+
+Windows (Vulkan, 1280x720, capped at 60, three interleaved runs each of
+0.10.84 and this build): HOST_THREADS drawn 3.97/3.98/4.31 ms against
+4.33/3.91/4.42, cpu 4.35/4.15/4.30 against 4.41/4.13/4.27: no change beyond
+the spread. Race digests (three runs of 0.10.84 against three with the
+change, `SFR_PARALLEL_WORKER=0`) agree as far as the baseline runs agree among
+themselves (step 990; one run to step 1000).
