@@ -77,12 +77,13 @@ std::vector<uint32_t> processors_by_core(uint64_t allowed, uint16_t group) {
     return ordered;
 }
 
-// CPU Sets are a user/application scheduling preference that a restrictive
-// hard affinity would override. Leave placement alone when either level is
-// explicitly configured, or when the available API cannot confirm its state.
+// SetThreadIdealProcessorEx, replaceable by tests (replace_ideal_processor_setter_for_test).
 using IdealProcessorSetter = BOOL (WINAPI*)(HANDLE, PPROCESSOR_NUMBER, PPROCESSOR_NUMBER);
 std::atomic<IdealProcessorSetter> ideal_processor_setter = &SetThreadIdealProcessorEx;
 
+// CPU Sets are a user/application scheduling preference that a restrictive
+// hard affinity would override. Leave placement alone when either level is
+// explicitly configured, or when the available API cannot confirm its state.
 bool has_cpu_set_assignment(HANDLE thread) {
     using Query = BOOL (WINAPI*)(HANDLE, PULONG, ULONG, PULONG);
     const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
