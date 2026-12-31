@@ -80,6 +80,9 @@ std::vector<uint32_t> processors_by_core(uint64_t allowed, uint16_t group) {
 // CPU Sets are a user/application scheduling preference that a restrictive
 // hard affinity would override. Leave placement alone when either level is
 // explicitly configured, or when the available API cannot confirm its state.
+using IdealProcessorSetter = BOOL (WINAPI*)(HANDLE, PPROCESSOR_NUMBER, PPROCESSOR_NUMBER);
+std::atomic<IdealProcessorSetter> ideal_processor_setter = &SetThreadIdealProcessorEx;
+
 bool has_cpu_set_assignment(HANDLE thread) {
     using Query = BOOL (WINAPI*)(HANDLE, PULONG, ULONG, PULONG);
     const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
@@ -317,13 +320,30 @@ uint64_t NativeThread::set_guest_processor(uint32_t guest_cpu, bool allow_migrat
         throw_host_error("SetThreadAffinityMask", GetLastError());
     if (allow_migration) {
         PROCESSOR_NUMBER ideal{impl_->processor_group, BYTE(processors[host_processor_slot(guest_cpu, processors.size())]), 0};
-        if (!SetThreadIdealProcessorEx(impl_->handle, &ideal, nullptr)) {
+        if (!ideal_processor_setter.load()(impl_->handle, &ideal, nullptr)) {
+            // The ideal processor is only a hint. Windows refuses it (error
+            // 31) when a CPU Set restricts the process or the thread, and a
+            // tuning tool can apply one at any moment, also after the check
+            // above (issue #521: Windows 0.10.85 stopped at race loading).
+            // Do what that check does: keep the previous mask and let
+            // Windows place the thread.
             const DWORD error = GetLastError();
-            if (!SetThreadAffinityMask(impl_->handle, static_cast<DWORD_PTR>(previous_mask))) std::terminate();
-            throw_host_error("SetThreadIdealProcessorEx", error);
+            if (!SetThreadAffinityMask(impl_->handle, static_cast<DWORD_PTR>(previous_mask)))
+                throw_host_error("SetThreadAffinityMask", GetLastError());
+            static std::atomic<bool> reported = false;
+            if (!reported.exchange(true))
+                std::cerr << "NATIVE_IDEAL_PROCESSOR_REFUSED error=" << error
+                          << " guest_cpu=" << guest_cpu << " kept_mask=0x" << std::hex << previous_mask
+                          << std::dec << '\n';
+            return previous_mask;
         }
     }
     return host_mask;
+}
+
+void* replace_ideal_processor_setter_for_test(void* setter) {
+    const auto next = setter ? reinterpret_cast<IdealProcessorSetter>(setter) : &SetThreadIdealProcessorEx;
+    return reinterpret_cast<void*>(ideal_processor_setter.exchange(next));
 }
 
 uint64_t NativeThread::affinity_mask() const {
