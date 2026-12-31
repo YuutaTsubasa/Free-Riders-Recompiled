@@ -350,6 +350,35 @@ void migrating_workers_keep_their_guest_processor_preference() {
     require(rejected && worker.affinity_mask() == pool);
 }
 
+// Issue #521: Windows refused the ideal-processor hint (error 31, a CPU Set
+// applied by another program after the CPU Set check) and the game stopped.
+// A refused hint now keeps the previous mask and the thread goes on.
+BOOL WINAPI refuse_ideal_processor(HANDLE, PPROCESSOR_NUMBER, PPROCESSOR_NUMBER) {
+    SetLastError(ERROR_GEN_FAILURE);
+    return FALSE;
+}
+
+void refused_ideal_processor_keeps_previous_mask() {
+    sfr::NativeThread worker([](std::stop_token) { return 7; });
+    const auto previous = worker.affinity_mask();
+    struct Restore {
+        void* previous;
+        ~Restore() { sfr::replace_ideal_processor_setter_for_test(previous); }
+    } restore{sfr::replace_ideal_processor_setter_for_test(reinterpret_cast<void*>(&refuse_ideal_processor))};
+    for (uint32_t cpu = 0; cpu < 6; ++cpu) {
+        require(worker.set_guest_processor(cpu, true) == previous);
+        require(worker.affinity_mask() == previous);
+        require(queried_thread_affinity(worker.native_id()) == previous);
+    }
+    sfr::replace_ideal_processor_setter_for_test(nullptr);
+    const auto order = sfr::host_processor_order(allowed_process_mask(), 0);
+    uint64_t pool = 0;
+    for (size_t i = 0; i < (std::min)(size_t{6}, order.size()); ++i) pool |= uint64_t{1} << order[i];
+    require(worker.set_guest_processor(1, true) == pool);
+    worker.resume();
+    require(worker.join() == 7);
+}
+
 void invalid_guest_processor_is_rejected_without_mutation() {
     sfr::NativeThread thread([](std::stop_token) { return 0; });
     const uint64_t selected = thread.set_guest_processor(0);
@@ -520,6 +549,7 @@ int main() {
         six_guest_processors_map_to_allowed_native_processors();
         migrating_workers_keep_their_guest_processor_preference();
         migrating_workers_respect_small_process_cpu_masks();
+        refused_ideal_processor_keeps_previous_mask();
         host_processor_slots_leave_the_first_to_guest_processor_zero();
         main_thread_is_pinned_only_with_six_or_more_processors();
         four_host_processors_keep_the_main_threads_core_apart();

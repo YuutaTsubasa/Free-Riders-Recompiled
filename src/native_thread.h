@@ -44,6 +44,9 @@ std::vector<uint32_t> host_processor_order(uint64_t allowed, uint16_t group);
 uint64_t pin_current_guest_processor(uint32_t guest_cpu);
 // How many host processors the calling thread may run on (in its group).
 size_t current_host_processor_count();
+// Tests only: replaces the SetThreadIdealProcessorEx call (a function with
+// its signature) and returns the one it replaced; nullptr restores Windows'.
+void* replace_ideal_processor_setter_for_test(void* setter);
 #endif
 
 class NativeThread {
