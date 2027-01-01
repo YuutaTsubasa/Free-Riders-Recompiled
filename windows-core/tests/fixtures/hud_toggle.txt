@@ -1,0 +1,11 @@
+CORE_INPUT_SCRIPT 1 60000
+# D-pad Up presses for the HUD toggle hook test: each pair is a press then its release.
+[menu_ready]
+1000 pad 0 1 0x0001 0 0 0 0 0 0
+2000 pad 0 1 0 0 0 0 0 0 0
+3000 pad 0 1 0x0001 0 0 0 0 0 0
+4000 pad 0 1 0 0 0 0 0 0 0
+5000 pad 0 1 0x0001 0 0 0 0 0 0
+6000 pad 0 1 0 0 0 0 0 0 0
+7000 pad 0 1 0x0001 0 0 0 0 0 0
+8000 pad 0 1 0 0 0 0 0 0 0

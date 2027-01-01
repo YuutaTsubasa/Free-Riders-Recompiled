@@ -1,0 +1,5 @@
+# gfxrun WaitLog retains the run's pending log, so an earlier finish also matches.
+# Its wait timeout is 120 s; this scheduled wait allows 720 wall seconds of racing.
+600 wait LOGIC_TELEMETRY finish
+shot finish
+end

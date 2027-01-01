@@ -1,0 +1,25 @@
+# Gate-only fixture comparison (B10 SMOOTH-LOAD); never configures or builds. The old policy (no hold, old lanes) and
+# the defaults must give byte-identical readbacks and tap replays: these fixtures never report a non-race frame.
+file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+foreach(mode IN ITEMS old new)
+  if(mode STREQUAL "old")
+    set(switches "CORE_LIVE_HOLD_PARTIAL=off" "CORE_LIVE_PSO_ANIM_LANES=0")
+  else()
+    set(switches "CORE_LIVE_HOLD_PARTIAL=on" "CORE_LIVE_PSO_ANIM_LANES=2")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${switches} "CORE_LIVE_PSO_POLICY=wait"
+    "CORE_PSO_LIBRARY=" "CORE_PSO_MANIFEST_SHIPPED=" "CORE_PSO_GAP_FILE=" "CORE_LIVE_PSO_RECORD="
+    "${FIXTURE}" --warp "${OUTPUT_DIR}/${mode}.bin" RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 170)
+  if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "SMOOTH ${mode} fixture failed: ${result}\n${out}\n${err}")
+  endif()
+  file(SIZE "${OUTPUT_DIR}/${mode}.bin" size)
+  if(size EQUAL 0)
+    message(FATAL_ERROR "SMOOTH ${mode} fixture produced no readbacks")
+  endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${OUTPUT_DIR}/old.bin" "${OUTPUT_DIR}/new.bin" RESULT_VARIABLE difference)
+if(NOT difference STREQUAL "0")
+  message(FATAL_ERROR "SMOOTH old/new readbacks differ; transcripts retained at ${OUTPUT_DIR}")
+endif()
+message(STATUS "SMOOTH old/new readbacks are byte-identical (${size} bytes)")

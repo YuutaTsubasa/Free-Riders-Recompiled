@@ -1,0 +1,6 @@
+*
+!.gitignore
+!.gitkeep
+!shipped.manifest
+!shader-assets.index
+!boot2-order.log

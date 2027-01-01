@@ -1,0 +1,16 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {"name":"tools", "generator":"Ninja", "binaryDir":"${sourceDir}/build/tools", "cacheVariables":{
+      "CMAKE_BUILD_TYPE":"Release", "CMAKE_C_COMPILER":"clang-cl",
+      "CMAKE_CXX_COMPILER":"clang-cl", "CMAKE_POLICY_VERSION_MINIMUM":"3.5",
+      "CORE_MEMORY_BACKEND":"versioned"
+    }},
+    {"name":"core", "inherits":"tools", "binaryDir":"${sourceDir}/build/core", "cacheVariables":{"CORE_GUEST":"ON"}}
+  ],
+  "buildPresets": [
+    {"name":"tools", "configurePreset":"tools", "targets":["XenonRecomp","image_dump"], "jobs":4},
+    {"name":"core", "configurePreset":"core", "jobs":4}
+  ],
+  "testPresets":[{"name":"core","configurePreset":"core","output":{"outputOnFailure":true}}]
+}

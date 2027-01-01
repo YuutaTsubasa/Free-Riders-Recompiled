@@ -1,0 +1,19 @@
+CORE_INPUT_SCRIPT 1 60000
+# Candidate route, not game-tested. CORE_INPUT_LIVE=0, CORE_INPUT_AS_LIVE=0, CORE_PROFILE=1.
+# Existing title/Omochao prefix, then native named selection of My Data (page 9).
+[menu_ready]
+0 pad 0 1 0 0 0 0 0 0 0
+120000 say ok
+382500 say ok
+645000 say ok
+907500 say start
+1807500 pad 0 1 0x2000 0 0 0 0 0 0
+1819500 pad 0 1 0 0 0 0 0 0 0
+2407500 say mydata
+3007500 say ok
+# Native speech "right" is -1: wrap from % Complete (index 0) to Achievements (index 2).
+3607500 say right
+4207500 say ok
+# Close the host overlay, release B, and remain in My Data.
+4507500 pad 0 1 0x2000 0 0 0 0 0 0
+4519500 pad 0 1 0 0 0 0 0 0 0

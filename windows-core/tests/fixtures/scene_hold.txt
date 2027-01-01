@@ -1,0 +1,8 @@
+CORE_INPUT_SCRIPT 1 60000
+# X held before the scene, released, held 45 updates, released, held through a race.
+[menu_ready]
+0 pad 0 1 0x4000 0 0 0 0 0 0
+2000 pad 0 1 0 0 0 0 0 0 0
+3000 pad 0 1 0x4000 0 0 0 0 0 0
+48000 pad 0 1 0 0 0 0 0 0 0
+49000 pad 0 1 0x4000 0 0 0 0 0 0
